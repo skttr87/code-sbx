@@ -1,0 +1,349 @@
+pub mod acl;
+pub mod agent_env;
+pub mod appcontainer;
+pub mod boundary;
+pub mod bridge;
+pub mod cleanup;
+pub mod clipboard;
+pub mod cmdshim;
+pub mod config;
+pub mod desktop;
+pub mod desktop_sweeper;
+pub mod download;
+pub mod fsa;
+pub mod drive;
+pub mod env_block;
+#[cfg(test)]
+mod env_host_tests;
+pub mod host;
+pub mod ide_selftest;
+pub mod ide_server;
+pub mod isolation;
+pub mod job;
+pub mod jsonc;
+pub mod lastfolder;
+pub mod launch_check;
+pub mod link;
+pub mod logout;
+pub mod mcp_seed;
+pub mod mcp_shell;
+pub mod minijson;
+pub mod netutil;
+pub mod offender;
+pub mod open;
+pub mod probe;
+pub mod pylauncher;
+pub mod reh_patch;
+pub mod relay;
+pub mod safefs;
+pub mod seed;
+pub mod selftest;
+pub mod session;
+pub mod setup;
+pub mod shim;
+pub mod token;
+pub mod theme;
+pub mod tunnel;
+pub mod venv;
+pub mod warn;
+pub mod watcher;
+pub mod window;
+pub mod window_rules;
+pub mod workspace;
+
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
+};
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DISCLAIMER_LINE: &str = "Best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.";
+
+/// Convert a Rust `&str` into a null-terminated UTF-16 (`Vec<u16>`) buffer for Win32 APIs.
+pub fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Convert a UTF-16 slice (stopping at the first NUL if present) into a `String`.
+pub fn from_wide(slice: &[u16]) -> String {
+    let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    String::from_utf16_lossy(&slice[..len])
+}
+
+/// Format a Win32 error code using `FormatMessageW`, falling back to hex/decimal.
+pub fn format_win32_error(code: u32) -> String {
+    let mut buf = [0u16; 512];
+    let len = unsafe {
+        FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            std::ptr::null(),
+            code,
+            0,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            std::ptr::null(),
+        )
+    };
+    if len == 0 {
+        return format!("Win32 error 0x{code:08X} ({code})");
+    }
+    let msg = String::from_utf16_lossy(&buf[..len as usize]);
+    format!("{} (0x{code:08X})", msg.trim())
+}
+
+/// The System32 folder from GetSystemDirectoryW (never from the environment or a PATH search).
+pub fn system32_dir() -> std::path::PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    if n == 0 || n as usize >= buf.len() {
+        std::path::PathBuf::from(r"C:\Windows\System32")
+    } else {
+        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
+/// `<System32>\WindowsPowerShell\v1.0\powershell.exe` by full path (H4: no bare-name search that
+/// would look in the exe's folder first).
+pub fn system_powershell() -> std::path::PathBuf {
+    system32_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe")
+}
+
+/// Return the formatted last Win32 error (`GetLastError`).
+pub fn last_win32_error() -> String {
+    let code = unsafe { GetLastError() };
+    format_win32_error(code)
+}
+
+/// RAII wrapper for a Win32 `HANDLE` that closes it on drop.
+#[derive(Debug)]
+pub struct OwnedHandle(HANDLE);
+
+// SAFETY: Win32 kernel object HANDLEs (processes, jobs, pipes, files) are process-wide
+// kernel table indices safe to transfer across and reference from multiple threads.
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
+
+impl OwnedHandle {
+    /// Wrap a raw `HANDLE`. Returns `None` if the handle is null or `INVALID_HANDLE_VALUE`.
+    pub fn from_raw(handle: HANDLE) -> Option<Self> {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+
+    pub fn as_raw(&self) -> HANDLE {
+        self.0
+    }
+
+    /// Release ownership without closing the handle.
+    pub fn into_raw(self) -> HANDLE {
+        let h = self.0;
+        std::mem::forget(self);
+        h
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Quote a single argument according to Win32 `CommandLineToArgvW` parsing rules.
+pub fn quote_win32_arg(arg: &str) -> String {
+    let needs_quotes = arg.is_empty()
+        || arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'));
+    if !needs_quotes {
+        return arg.to_string();
+    }
+
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Strip Windows `\\?\` verbatim prefix for standard DOS drive paths (`< 248` chars)
+/// so tools like `cmd.exe` and VSCodium do not treat local directories as UNC paths.
+pub fn strip_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        if !rest.starts_with(r"UNC\") && !rest.starts_with(r"unc\") && rest.len() < 248 {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Join multiple arguments into a `CommandLineToArgvW`-safe command line string.
+pub fn join_win32_args(args: &[&str]) -> String {
+    args.iter()
+        .map(|a| quote_win32_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// F11: the hidden subcommands that legitimately run inside the sandbox from a staged copy (the probe copy
+/// `tools\code-sbx-probe.exe`): the isolation probe, the loopback relay and the `sbx-shell` MCP server.
+/// The link helpers (`tools\link\code-sbx-open.exe`, `rundll32.exe`) dispatch by file name before any
+/// subcommand is looked at. There are no other in-sandbox subcommands.
+pub const IN_SANDBOX_SUBCOMMANDS: [&str; 3] = [probe::PROBE_ARG, relay::RELAY_ARG, mcp_shell::MCP_SHELL_ARG];
+
+/// Whether `exe` is a staged copy: its file name is not `code-sbx.exe`, it sits in a `tools`, `tools\link` or
+/// `tools\cmdshim` folder, and the folder above `tools` is a dist that also holds the root `code-sbx.exe`. So a user who
+/// unpacks `code-sbx.exe` into `C:\tools\` (same name, no root exe next to `tools`) is never refused.
+pub fn is_staged_copy(exe: &std::path::Path) -> bool {
+    let name = |p: Option<&std::path::Path>| {
+        p.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    };
+    if name(Some(exe)) == ROOT_EXE_NAME {
+        return false;
+    }
+    let parent = exe.parent();
+    let tools = match name(parent).as_str() {
+        "tools" => parent,
+        "link" | "cmdshim" => parent.and_then(|p| p.parent()).filter(|t| name(Some(t)) == "tools"),
+        _ => None,
+    };
+    tools.and_then(|t| t.parent()).is_some_and(|dist| dist.join(ROOT_EXE_NAME).is_file())
+}
+
+const ROOT_EXE_NAME: &str = "code-sbx.exe";
+
+/// F11: a staged copy runs only the in-sandbox subcommands; `Some(message)` = refuse (exit non-zero).
+pub fn staged_copy_refusal(exe: &std::path::Path, first_arg: Option<&str>) -> Option<String> {
+    if !is_staged_copy(exe) || first_arg.is_some_and(|a| IN_SANDBOX_SUBCOMMANDS.contains(&a)) {
+        return None;
+    }
+    Some(
+        "code-sbx: this is a staged helper copy inside dist\\tools and runs only the sandbox's internal subcommands. \
+         Start code-sbx.exe from the dist folder instead."
+            .to_string(),
+    )
+}
+
+/// Process-wide lock for lib tests that create, use or delete the `CodeSbx.Cmd` profile.
+#[cfg(test)]
+pub(crate) fn profile_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_round_trip() {
+        let w = to_wide("code-sbx • Ihsan");
+        assert_eq!(*w.last().unwrap(), 0);
+        assert_eq!(from_wide(&w), "code-sbx • Ihsan");
+    }
+
+    #[test]
+    fn a_staged_copy_refuses_everything_except_the_in_sandbox_subcommands() {
+        let top = std::env::current_dir().unwrap().join(".tmp").join(format!("staged-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dist = top.join("dist");
+        std::fs::create_dir_all(dist.join("tools").join("link")).unwrap();
+        std::fs::create_dir_all(dist.join("tools").join("node")).unwrap();
+        std::fs::write(dist.join("code-sbx.exe"), b"x").unwrap();
+        // a user's own unpack of code-sbx.exe into a folder called tools (no root exe above it)
+        let lone = top.join("C-tools");
+        std::fs::create_dir_all(lone.join("tools").join("link")).unwrap();
+        let probe_p = dist.join("tools").join("code-sbx-probe.exe");
+        let link_p = dist.join("tools").join("link").join("rundll32.exe");
+        let main_p = dist.join("code-sbx.exe");
+        let (probe, link, main) = (probe_p.as_path(), link_p.as_path(), main_p.as_path());
+        let named_root_in_tools = dist.join("tools").join("code-sbx.exe");
+        assert!(!is_staged_copy(&named_root_in_tools), "the file name code-sbx.exe is never a staged copy");
+        assert!(!is_staged_copy(&dist.join("tools").join("link").join("CODE-SBX.EXE")));
+        assert!(!is_staged_copy(&lone.join("tools").join("code-sbx.exe")));
+        assert!(!is_staged_copy(&lone.join("tools").join("link").join("code-sbx.exe")));
+        // another name in a tools folder WITHOUT a root code-sbx.exe above it is not a staged copy either
+        assert!(!is_staged_copy(&lone.join("tools").join("code-sbx-probe.exe")));
+        let shim_p = dist.join("tools").join("cmdshim").join("cmd.exe");
+        for exe in [probe, link, shim_p.as_path()] {
+            assert!(is_staged_copy(exe), "{exe:?}");
+            for arg in ["__probe", "__relay", "__mcp-shell"] {
+                assert_eq!(staged_copy_refusal(exe, Some(arg)), None, "{exe:?} {arg}");
+            }
+            for arg in [None, Some("open"), Some("shell"), Some("setup"), Some("logout"), Some("cleanup-host"), Some("self-test"), Some("about"), Some("--help"), Some("check-boundary"), Some("audit")] {
+                assert!(staged_copy_refusal(exe, arg).is_some(), "{exe:?} {arg:?} must be refused");
+            }
+        }
+        assert!(!is_staged_copy(main) && !is_staged_copy(&dist.join("tools").join("node").join("node.exe")) && !is_staged_copy(&top.join("x").join("link").join("a.exe")));
+        for arg in [None, Some("open"), Some("shell"), Some("setup")] {
+            assert_eq!(staged_copy_refusal(main, arg), None);
+            // a user's code-sbx.exe in C:\tools\ runs everything
+            assert_eq!(staged_copy_refusal(&lone.join("tools").join("code-sbx.exe"), arg), None);
+        }
+        assert_eq!(IN_SANDBOX_SUBCOMMANDS, ["__probe", "__relay", "__mcp-shell"]);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn owned_handle_rejects_invalid() {
+        assert!(OwnedHandle::from_raw(std::ptr::null_mut()).is_none());
+        assert!(OwnedHandle::from_raw(INVALID_HANDLE_VALUE).is_none());
+    }
+
+    #[test]
+    fn quote_win32_arg_cases() {
+        assert_eq!(quote_win32_arg("plain"), "plain");
+        assert_eq!(quote_win32_arg(""), "\"\"");
+        assert_eq!(quote_win32_arg("two words"), "\"two words\"");
+        assert_eq!(quote_win32_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_win32_arg(r#"C:\path\"#), r#"C:\path\"#);
+        assert_eq!(quote_win32_arg(r#"C:\path with space\"#), r#""C:\path with space\\""#);
+        assert_eq!(quote_win32_arg(r#"a\"b"#), r#""a\\\"b""#);
+    }
+
+    #[test]
+    fn join_win32_args_formats_cmdline() {
+        let cmd = join_win32_args(&["tool.exe", "-c", r#"echo "hi there""#]);
+        assert_eq!(cmd, r#"tool.exe -c "echo \"hi there\"""#);
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_cleans_dos_paths() {
+        use std::path::Path;
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\Ihsan\code-sbx\workspace")),
+            Path::new(r"C:\Users\Ihsan\code-sbx\workspace")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share")),
+            Path::new(r"\\?\UNC\server\share")
+        );
+    }
+}

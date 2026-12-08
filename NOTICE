@@ -1,0 +1,21 @@
+code-sbx
+Copyright 2026 Ihsan
+
+code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future
+License (FCL-1.0-ALv2). See LICENSE.
+
+Trademarks & Modified Forks:
+The name "code-sbx", its logo/icon, and the "Ihsan" branding are not licensed
+under FCL-1.0-ALv2 (see its Trademarks clause). Anyone who redistributes a
+modified version, as far as the licence permits, must replace product_name,
+company_name, and icon.ico in branding/brand.toml so that it is not presented
+as an official release.
+
+Third-Party Software & Non-Affiliation:
+code-sbx is an independent project and is not affiliated with or endorsed by
+Microsoft, Anthropic, Google, or the VSCodium project. Third-party tools
+downloaded at runtime (VSCodium, Node.js, Python, MinGit, ripgrep and others)
+remain under their own licences; see THIRD_PARTY_NOTICES.txt.
+
+code-sbx is provided as is. There is no guarantee that it blocks every attack.
+See SECURITY.md for the known limits.

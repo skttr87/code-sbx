@@ -1,0 +1,223 @@
+use std::path::PathBuf;
+
+use code_sbx::boundary::{run_audit, run_check_boundary};
+use code_sbx::cleanup::{CleanupOptions, run_cleanup_command};
+use code_sbx::isolation::run_isolation_selftest;
+use code_sbx::logout::run_logout;
+use code_sbx::open::{is_open_command, parse_open_args, run_open_command};
+use code_sbx::selftest::run_selftest;
+use code_sbx::session::run_shell_command;
+use code_sbx::setup::run_setup;
+use code_sbx::{APP_VERSION, DISCLAIMER_LINE};
+
+/// `IMAGE_LOAD_CONFIG_DIRECTORY64` with only `Size` and `DependentLoadFlags` (offset 0x4E) set.
+#[repr(C, align(8))]
+pub struct LoadConfig {
+    size: u32,
+    before: [u8; 0x4A],
+    dependent_load_flags: u16,
+    after: [u8; LOAD_CONFIG_SIZE - 0x50],
+}
+
+const LOAD_CONFIG_SIZE: usize = 0x140;
+/// LOAD_LIBRARY_SEARCH_SYSTEM32
+const DEPENDENT_LOAD_FLAGS: u16 = 0x800;
+
+/// H4 (DLL planting): the loader resolves the static DLL imports of code-sbx.exe from System32
+/// only, so a `dwmapi.dll` (or any other import) placed beside the exe is never loaded. The linker
+/// (lld, see build.rs) points the PE load-config directory at this symbol.
+#[no_mangle]
+#[used]
+#[allow(non_upper_case_globals)]
+pub static _load_config_used: LoadConfig = LoadConfig {
+    size: LOAD_CONFIG_SIZE as u32,
+    before: [0; 0x4A],
+    dependent_load_flags: DEPENDENT_LOAD_FLAGS,
+    after: [0; LOAD_CONFIG_SIZE - 0x50],
+};
+
+fn print_version() {
+    println!("code-sbx v{APP_VERSION} — Created by Ihsan");
+}
+
+fn print_help() {
+    print_version();
+    println!();
+    println!("Windows sandbox launcher: VSCodium IDE inside an AppContainer sandbox, shown in its own window.");
+    println!();
+    println!("Usage:");
+    println!("  code-sbx.exe [open [folder]] [--accept-host-changes]");
+    println!("  code-sbx.exe <COMMAND> [OPTIONS]");
+    println!();
+    println!("Commands:");
+    println!("  (none) | open [folder]  Start the IDE in the sandbox and open its window. The folder is a");
+    println!("                          workspace inside dist\\workspace (default: the last one used,");
+    println!("                          else dist\\workspace itself); it appears as its own drive letter.");
+    println!("                          Closing the window ends everything and restores the host.");
+    println!("                          Runs recovery and the launch self-test first.");
+    println!("  shell [--workspace <path>] [--accept-host-changes]");
+    println!("                          PowerShell 5.1 inside the sandbox (own window station and");
+    println!("                          desktop, one job, workspace on its own drive letter).");
+    println!("                          Runs recovery and the launch self-test first; exit or");
+    println!("                          Ctrl+C ends the job and undoes every host change.");
+    println!("  setup [--cache-dir <dir>] [--accept-host-changes]");
+    println!("                          Download/verify and install the IDE server, Node, Python, MinGit,");
+    println!("                          rg and the WebView2 loader (SHA-256 pinned; offline from --cache-dir)");
+    println!("  self-test [--host]      Run the host-free checks (or --host with reversible HKCU test)");
+    println!("  self-test --isolation [--accept-host-changes]");
+    println!("                          Start a sandbox session, run the launch self-test, a short command");
+    println!("                          and the IDE checks (server in the job, no debug port, clipboard");
+    println!("                          read blocked; opens the window briefly), tear down, and print a");
+    println!("                          report (Windows build, console or RDP session, station, every");
+    println!("                          item, teardown). Exit 0 = all passed");
+    println!("  cleanup-host [--dry-run] [--profile] [--workspace <path>]");
+    println!("                          Remove what a crashed session left: the station ACE (verified");
+    println!("                          against the crash file), stale drive letter and label.");
+    println!("                          --dry-run only reports. --profile also deletes the CodeSbx.Cmd");
+    println!("                          profile and host-changes.log (otherwise the profile stays).");
+    println!("                          code-sbx desktops are only reported. Nothing is removed while a");
+    println!("                          code-sbx session is running (session lock held).");
+    println!("                          --workspace also looks for a mapping of that workspace folder");
+    println!("                          (mappings of earlier sessions are found from their state files).");
+    println!("  logout [--host-credentials]");
+    println!("                          Wipe sandbox credentials (or opt-in host credentials)");
+    println!("  about                   Show version, licence, and disclaimer information");
+    println!("  audit [--clear]         Print or clear boundary audit log events");
+    println!("  check-boundary          PreToolUse / BeforeTool boundary hook (reads stdin JSON)");
+    println!("  help                    Show this help message");
+    println!();
+    println!("Options:");
+    println!("  --accept-host-changes   Non-interactively consent to first-run HKCU profile setup");
+    println!("  -V, --version           Print version and exit");
+    println!("  -h, --help              Print help and exit");
+    println!();
+    println!("Disclaimer: {DISCLAIMER_LINE}");
+}
+
+fn print_about() {
+    print_version();
+    println!("Licensed under the Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2) (see LICENSE and NOTICE).");
+    println!(
+        "Independent project; not affiliated with or endorsed by Microsoft, Anthropic, Google, or the VSCodium project."
+    );
+    println!("Disclaimer: {DISCLAIMER_LINE}");
+}
+
+fn resolve_dist_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.to_path_buf();
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].clone())
+}
+
+fn main() {
+    // staged link tools (H22): tools\link\rundll32.exe and code-sbx-open.exe dispatch on their file name
+    if let Some(code) = code_sbx::link::dispatch_by_exe_name() {
+        std::process::exit(code);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    // a staged copy (dist\tools\code-sbx-probe.exe, tools\link\*) runs only the in-sandbox subcommands
+    if let Some(msg) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| code_sbx::staged_copy_refusal(&exe, args.get(1).map(String::as_str)))
+    {
+        eprintln!("{msg}");
+        std::process::exit(2);
+    }
+    let dist_root = resolve_dist_root();
+
+    match args.get(1).map(String::as_str) {
+        Some("--version" | "-V") => print_version(),
+        Some("--help" | "-h" | "help") => print_help(),
+        Some("about") => print_about(),
+        Some("setup") => {
+            let cache_dir = flag_value(&args, "--cache-dir").map(PathBuf::from);
+            let accept_host = args.iter().any(|a| a == "--accept-host-changes");
+            if let Err(e) = run_setup(&dist_root, cache_dir.as_deref(), accept_host) {
+                eprintln!("setup failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("logout") => {
+            let host_creds = args.iter().any(|a| a == "--host-credentials");
+            if let Err(e) = run_logout(&dist_root, host_creds) {
+                eprintln!("logout failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("check-boundary") => {
+            let root = args
+                .get(2)
+                .map(PathBuf::from)
+                .unwrap_or_else(resolve_dist_root);
+            std::process::exit(run_check_boundary(&root));
+        }
+        Some("audit") => {
+            let clear = args.iter().any(|a| a == "--clear");
+            let root = args
+                .get(2)
+                .filter(|a| *a != "--clear")
+                .map(PathBuf::from)
+                .unwrap_or_else(resolve_dist_root);
+            std::process::exit(run_audit(&root, clear));
+        }
+        Some("shell") => {
+            let workspace = flag_value(&args, "--workspace");
+            let accept_host = args.iter().any(|a| a == "--accept-host-changes");
+            std::process::exit(run_shell_command(&dist_root, workspace, accept_host));
+        }
+        // hidden: in-sandbox isolation probe started by the launch self-test (not in --help)
+        Some(code_sbx::probe::PROBE_ARG) => std::process::exit(code_sbx::probe::run(&args[2..])),
+        // hidden: in-sandbox loopback relay started by the host tunnel (not in --help)
+        Some(code_sbx::relay::RELAY_ARG) => std::process::exit(code_sbx::relay::run(&args[2..])),
+        // hidden: stdio MCP server `sbx-shell` for Antigravity's agent, started by agy inside the sandbox
+        Some(code_sbx::mcp_shell::MCP_SHELL_ARG) => {
+            std::process::exit(code_sbx::mcp_shell::run(&args[2..]))
+        }
+        Some("self-test") => {
+            if args.iter().any(|a| a == "--isolation") {
+                let accept_host = args.iter().any(|a| a == "--accept-host-changes");
+                std::process::exit(run_isolation_selftest(&dist_root, accept_host));
+            }
+            let host_mode = args.iter().any(|a| a == "--host");
+            std::process::exit(run_selftest(&dist_root, host_mode));
+        }
+        Some("cleanup-host") => {
+            let workspace = flag_value(&args, "--workspace");
+            // the optional dist root is the first plain argument that is not the --workspace value
+            let root = args[2..]
+                .iter()
+                .enumerate()
+                .find(|(i, a)| {
+                    !a.starts_with("--") && !(*i > 0 && args[2 + i - 1] == "--workspace")
+                })
+                .map(|(_, a)| PathBuf::from(a))
+                .unwrap_or_else(resolve_dist_root);
+            let opts = CleanupOptions {
+                dry_run: args.iter().any(|a| a == "--dry-run"),
+                profile: args.iter().any(|a| a == "--profile"),
+            };
+            std::process::exit(run_cleanup_command(&root, opts, workspace.as_deref()));
+        }
+        _ if is_open_command(&args[1..]) => match parse_open_args(&args[1..]) {
+            Ok(open_args) => std::process::exit(run_open_command(&dist_root, &open_args)),
+            Err(e) => {
+                eprintln!("code-sbx open: {e} (see `code-sbx help`)");
+                std::process::exit(2);
+            }
+        },
+        Some(other) => {
+            eprintln!("code-sbx: unknown command `{other}` (see `code-sbx help`)");
+            std::process::exit(2);
+        }
+        None => unreachable!("no arguments is the open command"),
+    }
+}

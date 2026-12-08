@@ -1,0 +1,56 @@
+# code-sbx runtime configuration
+# User overrides can be placed in sandbox.local.toml (never overwritten by updates).
+# An unknown or no longer used setting is ignored with a warning.
+
+[identity]
+git_name = ""
+git_email = ""
+github_user = ""
+
+[network]
+# Only "internet_only" (default) is supported. There is no offline mode yet; any other value stops code-sbx
+# with an error.
+tier2_network = "internet_only"
+
+[agents]
+hide_ai_traces = true
+# "block" or "warn"
+boundary_mode = "block"
+confirm_multi_file_edits = false
+# Write a short list of sandbox facts for AI agents at every launch (Claude Code: ~/.claude/rules/code-sbx.md;
+# Antigravity / Gemini CLI: the code-sbx block in ~/.gemini/GEMINI.md). Off until measured. Default: false
+# environment_facts = false
+
+[compat]
+# cmd.exe started by Node, npm and similar tools crashes inside the sandbox when it redirects output. The cmd shim
+# (tools\cmdshim\cmd.exe, first on PATH and set as COMSPEC) starts the real cmd.exe so that it works. Set to false
+# if a tool misbehaves with it. Default: true
+# cmd_shim = true
+
+[workspace]
+# Preferred workspace drive letter (falls back to Z: downward if in use)
+drive_letter = "X"
+
+[window]
+# Title bar colours: "auto" (default, follows the VS Code theme), "dark", "light" or "system" (no override)
+title_bar = "auto"
+
+[watcher]
+# A program inside code-sbx that opens a SECOND system message box within 60 s is ended (its box is closed first
+# and the blame confirmed). The first box only gets a warning. Set to false to only warn. Default: true
+# end_repeat_offenders = true
+
+[limits]
+# Memory and process limits for everything inside the sandbox together (all programs, the IDE server included).
+# Memory: a size in MB (8192) or a percentage of this PC's memory in quotes ("50%"); 0 = off. Processes: a number;
+# 0 = off. An invalid value gives a warning and the default.
+# A warning (a banner in the window and a line in data\security.log, at most every 10 minutes) when the sandbox
+# uses this much memory; nothing is stopped. Default: "20%", at least 2560 MB.
+# memory_warn = "20%"
+# The hard limit: a program inside that asks for more memory gets an out-of-memory error. Default: "50%", at
+# least 4096 MB.
+# memory_max = "50%"
+# A warning when this many processes run inside at once. Default: 150
+# processes_warn = 150
+# The hard limit: a new program inside cannot start while this many run. Default: 500
+# processes_max = 500

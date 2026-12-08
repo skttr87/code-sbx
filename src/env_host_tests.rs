@@ -1,0 +1,792 @@
+//! Host tests for the sandbox environment (M008 Step 5). They run on our own desktop through a
+//! SandboxJob with the product environment block.
+
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{HANDLE, TRUE};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::ReadFile;
+use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+use crate::appcontainer::{OwnedSid, RestrictedSpawnOptions};
+use crate::job::SandboxJob;
+use crate::{OwnedHandle, last_win32_error};
+
+pub const PS: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+
+/// Run `cmdline` as a root in `job` with piped stdout/stderr, wait up to `secs`, return (exit, output).
+#[allow(clippy::too_many_arguments)]
+pub fn run_in_job(
+    job: &SandboxJob,
+    token: &OwnedHandle,
+    ac: &OwnedSid,
+    lp: &str,
+    exe: &Path,
+    cmdline: &str,
+    cwd: &Path,
+    env: Option<&[u16]>,
+    secs: u64,
+) -> Result<(u32, String), String> {
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: TRUE,
+    };
+    let (mut or, mut ow, mut ir, mut iw): (HANDLE, HANDLE, HANDLE, HANDLE) =
+        (null_mut(), null_mut(), null_mut(), null_mut());
+    if unsafe { CreatePipe(&raw mut or, &raw mut ow, &sa, 0) } == 0
+        || unsafe { CreatePipe(&raw mut ir, &raw mut iw, &sa, 0) } == 0
+    {
+        return Err(format!("CreatePipe failed: {}", last_win32_error()));
+    }
+    let (out_r, out_w) = (OwnedHandle::from_raw(or).unwrap(), OwnedHandle::from_raw(ow).unwrap());
+    let (in_r, in_w) = (OwnedHandle::from_raw(ir).unwrap(), OwnedHandle::from_raw(iw).unwrap());
+    drop(in_w);
+    let opts = RestrictedSpawnOptions {
+        exe_path: exe,
+        cmdline,
+        cwd: Some(cwd),
+        job: None,
+        stdio: Some((in_r.as_raw(), out_w.as_raw(), out_w.as_raw())),
+        inherit_handles: &[in_r.as_raw(), out_w.as_raw()],
+        pseudo_console: None,
+        env_block: env,
+        extra_flags: 0,
+        no_window: true,
+    };
+    let child = job.spawn_root(token, ac, Some(lp), &opts)?;
+    drop(out_w);
+    drop(in_r);
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut exited = false;
+    loop {
+        let mut avail = 0u32;
+        let ok = unsafe {
+            PeekNamedPipe(out_r.as_raw(), null_mut(), 0, null_mut(), &raw mut avail, null_mut())
+        };
+        if ok != 0 && avail > 0 {
+            let mut n = 0u32;
+            let rok = unsafe {
+                ReadFile(out_r.as_raw(), buf.as_mut_ptr(), buf.len() as u32, &raw mut n, null_mut())
+            };
+            if rok == 0 || n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n as usize]);
+            continue;
+        }
+        if exited {
+            break;
+        }
+        if unsafe { WaitForSingleObject(child.process.as_raw(), 20) } == 0 {
+            exited = true;
+            continue;
+        }
+        if Instant::now() > deadline {
+            let _ = job.terminate(1);
+            return Err(format!("`{cmdline}` did not finish within {secs} s"));
+        }
+    }
+    let mut code = 0u32;
+    unsafe { GetExitCodeProcess(child.process.as_raw(), &raw mut code) };
+    Ok((code, String::from_utf8_lossy(&data).into_owned()))
+}
+
+/// Removes a test folder on drop (best effort), also when the test panics.
+pub struct TmpGuard(pub PathBuf);
+
+impl Drop for TmpGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn project_tmp(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp").join(name)
+}
+
+use crate::acl::stamp_dist_acls;
+use crate::appcontainer::ensure_appcontainer_profile;
+use crate::config::SandboxConfig;
+use crate::desktop::{SandboxDesktop, Station, compare_snapshots, host_test_lock};
+use crate::download::{MINGIT_ASSET, PYTHON_ASSET, verify_sha256};
+use crate::drive::DriveGuard;
+use crate::env_block::build_sandbox_env_block;
+use crate::token::create_restricted_token;
+
+const SYS32: &str = r"C:\Windows\System32";
+
+struct Rec {
+    rows: Vec<(String, bool, String)>,
+}
+
+impl Rec {
+    fn add(&mut self, name: &str, ok: bool, detail: impl Into<String>) {
+        let detail = detail.into();
+        println!("[{}] {name}: {}", if ok { "PASS" } else { "FAIL" }, detail.replace("\r\n", " / ").replace('\n', " / "));
+        self.rows.push((name.to_string(), ok, detail));
+    }
+}
+
+fn icacls(args: &[&std::ffi::OsStr]) -> String {
+    let o = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+        .args(args)
+        .output()
+        .expect("icacls");
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// Host test (M008 Step 5): product environment, PowerShell language mode, git, python.
+/// Part A finding: with the host USERPROFILE/LOCALAPPDATA (not writable for the sandbox SID)
+/// PowerShell 5.1 starts in ConstrainedLanguage; either of them pointing at a writable folder
+/// gives FullLanguage.
+#[test]
+#[ignore = "host: env"]
+fn host_sandbox_env_language_git_python() {
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let top = project_tmp("m008-env-test");
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&dist).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let py_tar = root.join(".tmp").join("m005-cache").join(PYTHON_ASSET.filename);
+    let git_zip = root.join(".tmp").join("s24").join("dl").join(MINGIT_ASSET.filename);
+    verify_sha256(&py_tar, PYTHON_ASSET.sha256).expect("cached python archive");
+
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    println!("SDDL hash before: {}", before.sddl_hash());
+    let (ac, _) = ensure_appcontainer_profile().unwrap();
+    let sid = ac.to_string_sid().unwrap();
+
+    // grants first (inherited by what the installs extract), then the tools
+    stamp_dist_acls(&dist, &ac).unwrap();
+    crate::setup::install_python(&dist, &py_tar).unwrap();
+    crate::setup::install_mingit_core(&dist, &git_zip).unwrap();
+    let busy = dist.join(r"tools\git\ucrt64\bin\busybox.exe");
+    let sh = dist.join(r"tools\git\ucrt64\bin\sh.exe");
+    assert_eq!(
+        crate::download::sha256_file(&busy).unwrap(),
+        crate::download::sha256_file(&sh).unwrap(),
+        "sh.exe must be a byte copy of busybox.exe"
+    );
+
+    let mut cfg = SandboxConfig::default();
+    cfg.identity.git_name = "Test User".into();
+    cfg.identity.git_email = "test@example.invalid".into();
+    let env = build_sandbox_env_block(&dist, &cfg).unwrap();
+
+    let ws = dist.join("workspace");
+    let drive = DriveGuard::map(&ws, &dist.join("data"), "X").unwrap();
+    let x = drive.root();
+    println!("workspace mapped to {x}");
+
+    let token = create_restricted_token(&ac).unwrap();
+    let desk = SandboxDesktop::create(&dist, &ac).unwrap();
+    let lp = desk.lp_desktop();
+    let job = SandboxJob::create().unwrap();
+    let xroot = PathBuf::from(&x);
+    let mut rec = Rec { rows: Vec::new() };
+    let run = |exe: &Path, cmdline: &str, secs: u64| -> (u32, String) {
+        match run_in_job(&job, &token, &ac, &lp, exe, cmdline, &xroot, Some(&env), secs) {
+            Ok(r) => r,
+            Err(e) => (u32::MAX, format!("ERROR {e}")),
+        }
+    };
+    let ps = Path::new(PS);
+
+    // (a) env dump from inside
+    let (c, out) = run(Path::new(&format!(r"{SYS32}\cmd.exe")), "cmd.exe /c set", 60);
+    let dist_l = dist.to_string_lossy().to_ascii_lowercase();
+    let mut bad = Vec::new();
+    let mut nvars = 0;
+    for line in out.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        nvars += 1;
+        for part in v.split(';') {
+            let p = part.trim().to_ascii_lowercase();
+            let drive_path = p.len() > 2 && p.as_bytes()[1] == b':' && p.as_bytes()[2] == b'\\';
+            if drive_path
+                && !(p.starts_with(&dist_l) || p.starts_with(r"c:\windows"))
+            {
+                bad.push(format!("{k}={part}"));
+            }
+            if p.contains(r"c:\users\") {
+                bad.push(format!("{k} (host profile) = {part}"));
+            }
+        }
+    }
+    rec.add("a env dump: only in-project paths", c == 0 && nvars > 10 && bad.is_empty(), format!("exit {c}, {nvars} vars, outside: {bad:?}"));
+    println!("---- env dump ----\n{out}------------------");
+
+    // (b) language mode
+    let (c, out) = run(ps, "powershell.exe -NoProfile -Command \"$ExecutionContext.SessionState.LanguageMode\"", 60);
+    rec.add("b LanguageMode (root)", c == 0 && out.trim() == "FullLanguage", format!("exit {c}: {}", out.trim()));
+    let (c, out) = run(
+        ps,
+        "powershell.exe -NoProfile -Command \"& powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode'\"",
+        60,
+    );
+    rec.add("b LanguageMode (child PowerShell)", c == 0 && out.trim() == "FullLanguage", format!("exit {c}: {}", out.trim()));
+
+    // (c) git
+    let git = dist.join(r"tools\git\cmd\git.exe");
+    let git_s = git.to_string_lossy().to_string();
+    let g = |args: &[&str]| -> (u32, String) {
+        let mut v = vec![git_s.as_str()];
+        v.extend_from_slice(args);
+        run(&git, &crate::join_win32_args(&v), 120)
+    };
+    let (c, o) = g(&["--version"]);
+    rec.add("c git --version", c == 0, format!("exit {c}: {}", o.trim()));
+    let (c, o) = g(&["init", "--initial-branch=main", &format!("{x}repo1")]);
+    rec.add("c git init", c == 0, format!("exit {c}: {}", o.trim()));
+    let (c, o) = g(&["-C", &format!("{x}repo1"), "rev-parse", "--show-ref-format"]);
+    rec.add("c ref format reftable", c == 0 && o.trim() == "reftable", format!("exit {c}: {}", o.trim()));
+    let r1 = ws.join("repo1");
+    let r1x = format!("{x}repo1");
+    std::fs::write(r1.join("a.txt"), "first\n").unwrap();
+    let (c, o) = g(&["-C", &r1x, "add", "a.txt"]);
+    rec.add("c git add", c == 0, format!("exit {c}: {}", o.trim()));
+    let (c, o) = g(&["-C", &r1x, "commit", "-q", "-m", "first"]);
+    rec.add("c git commit", c == 0, format!("exit {c}: {}", o.trim()));
+    let hook = r1.join(".git").join("hooks").join("pre-commit");
+    let marker = r1.join(".git").join("hook-ran.txt");
+    std::fs::write(&hook, "#!/bin/sh\necho ran > .git/hook-ran.txt\nexit 0\n").unwrap();
+    std::fs::write(r1.join("a.txt"), "hook pass\n").unwrap();
+    g(&["-C", &r1x, "add", "a.txt"]);
+    let (c, o) = g(&["-C", &r1x, "commit", "-q", "-m", "hook pass"]);
+    rec.add("c pre-commit exit 0 -> commit ok", c == 0 && marker.exists(), format!("exit {c}, hook ran {}: {}", marker.exists(), o.trim()));
+    let _ = std::fs::remove_file(&marker);
+    std::fs::write(&hook, "#!/bin/sh\necho ran > .git/hook-ran.txt\nexit 1\n").unwrap();
+    std::fs::write(r1.join("a.txt"), "hook block\n").unwrap();
+    g(&["-C", &r1x, "add", "a.txt"]);
+    let (c, o) = g(&["-C", &r1x, "commit", "-q", "-m", "hook block"]);
+    rec.add("c pre-commit exit 1 -> commit refused", c != 0 && c != u32::MAX && marker.exists(), format!("exit {c}, hook ran {}: {}", marker.exists(), o.trim()));
+    let _ = std::fs::remove_file(&hook);
+    let (c, o) = g(&["-C", &r1x, "config", "alias.hi", "!echo ok"]);
+    rec.add("c git config alias", c == 0, format!("exit {c}: {}", o.trim()));
+    let (c, o) = g(&["-C", &r1x, "hi"]);
+    rec.add("c git hi (! alias)", c == 0 && o.trim() == "ok", format!("exit {c}: {}", o.trim()));
+    let (c, o) = g(&["clone", &r1x, &format!("{x}repo2")]);
+    rec.add("c local path clone", c == 0, format!("exit {c}: {}", o.trim()));
+    let (c, o) = g(&["-C", &format!("{x}repo2"), "log", "--oneline", "-n", "1"]);
+    rec.add("c clone has history", c == 0 && !o.trim().is_empty(), format!("exit {c}: {}", o.trim()));
+
+    // (d) python venv + pip
+    let py = dist.join(r"tools\python\python.exe");
+    let (c, o) = run(&py, &format!("python.exe -m venv {x}venv"), 180);
+    rec.add("d python -m venv", c == 0, format!("exit {c}: {}", o.trim()));
+    let vpy = format!("{x}venv\\Scripts\\python.exe");
+    let (c, o) = run(Path::new(&vpy), "python.exe -c \"print(1)\"", 60);
+    rec.add("d venv python print(1)", c == 0 && o.trim() == "1", format!("exit {c}: {}", o.trim()));
+    // the base install has no pip.exe (Scripts is empty); pip.exe comes with the venv
+    let pip = format!("{x}venv\\Scripts\\pip.exe");
+    let (c, o) = run(Path::new(&pip), "pip.exe --version", 60);
+    rec.add("d pip --version (venv)", c == 0 && o.contains("pip "), format!("exit {c}: {}", o.trim()));
+    let (c, o) = run(&py, "python.exe -m pip --version", 60);
+    rec.add("d python -m pip --version (base)", c == 0 && o.contains("pip "), format!("exit {c}: {}", o.trim()));
+
+    // teardown and cleanup checks
+    let _ = job.terminate(1);
+    drop(job);
+    drop(token);
+    let msg = desk.teardown().unwrap();
+    println!("{msg}");
+    let after = st.snapshot().unwrap();
+    let same = compare_snapshots(&before, &after);
+    println!("SDDL hash after: {}", after.sddl_hash());
+    rec.add("cleanup: station SDDL/DACL unchanged", same.is_ok() && before.sddl_hash() == after.sddl_hash(), format!("{same:?}"));
+    let mut drive = drive;
+    let letter = drive.letter();
+    let un = drive.teardown();
+    rec.add("cleanup: drive unmapped", un.is_none() && crate::drive::query_target(letter).is_none(), format!("{un:?}"));
+    let rm = icacls(&[dist.as_os_str(), "/remove".as_ref(), format!("*{sid}").as_ref(), "/T".as_ref(), "/C".as_ref(), "/Q".as_ref()]);
+    let find = icacls(&[top.as_os_str(), "/findsid".as_ref(), format!("*{sid}").as_ref(), "/T".as_ref(), "/C".as_ref(), "/Q".as_ref()]);
+    println!("icacls remove: {}\nicacls findsid after remove: {}", rm.trim(), find.trim());
+    rec.add("cleanup: no grant left (icacls /findsid)", !find.contains("SID Found"), find.trim().to_string());
+    let del = std::fs::remove_dir_all(&top);
+    rec.add("cleanup: test folder deleted", del.is_ok() && !top.exists(), format!("{del:?}"));
+
+    let failed: Vec<&str> = rec.rows.iter().filter(|r| !r.1).map(|r| r.0.as_str()).collect();
+    assert!(failed.is_empty(), "failed checks: {failed:?}");
+}
+
+/// M009 Step 6b manual-test bug: `git status` in a folder that is not a repository failed with
+/// "failed to stat <dist>: Permission denied" because git walked above the workspace root.
+/// GIT_CEILING_DIRECTORIES (parent of the workspace root) makes it answer "not a git repository"
+/// and must still find repositories at the root and in subfolders.
+#[test]
+#[ignore = "host: git repository discovery"]
+fn host_git_discovery_stops_at_the_workspace_root() {
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let top = project_tmp("m009-git-ceiling");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git_zip = [root.join(".tmp").join("s24").join("dl"), root.join(".tmp").join("m005-cache")]
+        .into_iter()
+        .map(|d| d.join(MINGIT_ASSET.filename))
+        .find(|p| p.is_file())
+        .expect("cached MinGit archive");
+    let bin = root.join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+
+    let git_exe = dist.join(r"tools\git\cmd\git.exe");
+    let run = |s: &crate::session::Session, args: &[&str]| -> (u32, String) {
+        let mut a = vec!["git.exe"];
+        a.extend_from_slice(args);
+        let (c, o) = s.run_command(&git_exe, &crate::join_win32_args(&a), 60).expect("run git");
+        println!("git {args:?} -> {c}: {}", o.trim());
+        (c, o)
+    };
+    let not_repo = |(c, o): (u32, String), what: &str| {
+        assert_eq!(c, 128, "{what}: {o}");
+        assert!(o.contains("not a git repository"), "{what}: {o}");
+        assert!(!o.contains("Permission denied") && !o.contains("failed to stat"), "{what}: {o}");
+    };
+
+    // session 1: the workspace root (dist\workspace) is not a repository
+    {
+        let mut opts = SessionOptions::new(&dist);
+        opts.accept_host_changes = true;
+        opts.probe_exe = Some(bin.clone());
+        let mut s = Session::start(&opts).expect("session 1");
+        crate::setup::install_mingit_core(&dist, &git_zip).expect("install git");
+        let x = s.drive_root.clone();
+        let ws = dist.join("workspace");
+        std::fs::create_dir_all(ws.join("prj1")).unwrap();
+        std::fs::create_dir_all(ws.join("nested").join("sub")).unwrap();
+        not_repo(run(&s, &["-C", &format!("{x}prj1"), "status"]), "(a) empty folder");
+        not_repo(run(&s, &["-C", &x, "status"]), "(a) workspace root");
+        let (c, o) = run(&s, &["init", &format!("{x}nested")]);
+        assert_eq!(c, 0, "{o}");
+        for sub in ["nested", r"nested\sub"] {
+            let (c, o) = run(&s, &["-C", &format!("{x}{sub}"), "status"]);
+            assert_eq!(c, 0, "(c) nested repo from {sub}: {o}");
+        }
+        let (c, o) = run(&s, &["-C", &format!("{x}prj1"), "status"]);
+        assert_eq!(c, 128, "a sibling of the nested repo is still not a repository: {o}");
+        let outcomes = s.teardown();
+        assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    }
+
+    // session 2: the workspace root itself is a repository, with a subfolder
+    {
+        let ws2 = dist.join("workspace").join("repows");
+        std::fs::create_dir_all(ws2.join("sub")).unwrap();
+        let mut opts = SessionOptions::new(&dist);
+        opts.accept_host_changes = true;
+        opts.probe_exe = Some(bin.clone());
+        opts.workspace = Some(ws2.to_string_lossy().into_owned());
+        let mut s = Session::start(&opts).expect("session 2");
+        let x = s.drive_root.clone();
+        let (c, o) = run(&s, &["init", &x]);
+        assert_eq!(c, 0, "{o}");
+        for sub in ["", "sub"] {
+            let (c, o) = run(&s, &["-C", &format!("{x}{sub}"), "status"]);
+            assert_eq!(c, 0, "(b) repo at the workspace root, from `{sub}`: {o}");
+        }
+        let outcomes = s.teardown();
+        assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    }
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+}
+/// The JavaScript run by node inside the sandbox for [`host_claude_powershell_wrapper_spawned_like_claude_does`]: it
+/// starts Claude Code's PowerShell wrapper the way claude.exe does (Node `child_process`, the task output file as
+/// stdout/stderr or the cmd.exe launcher with all three streams NUL) and prints one `VARIANT <name> exit <code>` line.
+const CLAUDE_WRAP_JS: &str = r#"
+const {spawn}=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');
+const ps='C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+const cmdexe='C:\\WINDOWS\\System32\\cmd.exe';
+const IB="try { $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8' } catch {}; if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { try { $OutputEncoding = [System.Text.UTF8Encoding]::new() } catch {}; if ($null -ne $PSStyle) { try { $PSStyle.OutputRendering = 'PlainText' } catch {} } }; ";
+const tmp=os.tmpdir(); const dir=path.join(tmp,'claude'); fs.mkdirSync(dir,{recursive:true});
+const pwdFile=path.join(dir,'claude-pwd-ps-1');
+const wrap=(user)=>IB+user+"\n; $_ec = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($?) { 0 } else { 1 }\n; (Get-Location).Path | Out-File -FilePath '"+pwdFile+"' -Encoding utf8 -NoNewline\n; if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { $host.SetShouldExit($_ec) } else { exit $_ec }";
+const run=(name,cmd,launcher)=>new Promise(res=>{
+  const out=path.join(tmp,'task-'+name+'.output');
+  let child;
+  if(launcher){
+    const inner='"'+ps+'" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT; $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT = $null; Invoke-Expression -Command $__claudeCodeScript"';
+    const line='""C:\\WINDOWS\\System32\\chcp.com" 65001 >nul & '+inner+' > "'+out+'" 2>&1"';
+    child=spawn(cmdexe,['/d','/s','/c',line],{cwd:process.cwd(),env:Object.assign({},process.env,{CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT:wrap(cmd)}),stdio:['ignore','ignore','ignore'],windowsVerbatimArguments:true,windowsHide:true});
+  } else {
+    const fd=fs.openSync(out,'w');
+    child=spawn(ps,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',wrap(cmd)],{cwd:process.cwd(),env:process.env,stdio:['ignore',fd,fd],windowsHide:true});
+  }
+  child.on('error',e=>{console.log('VARIANT',name,'error',e.code);res();});
+  child.on('exit',(code)=>{setTimeout(()=>{let t='';try{t=fs.readFileSync(out,'utf8')}catch(e){t='<'+e.code+'>'};console.log('VARIANT',name,'exit',code,'out',JSON.stringify(t.slice(0,80)));res();},200);});
+});
+(async()=>{
+  console.log('ENV launcher-switch='+process.env.CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER);
+  await run('direct-output','Write-Output hi',false);
+  await run('direct-native','whoami',false);
+  await run('direct-native-3','cmd /c exit 3',false);
+  await run('direct-failure','Write-Error boom',false);
+  await run('launcher-output','Write-Output hi',true);
+  await run('launcher-native','whoami',true);
+})();
+"#;
+
+/// Claude Code's "Exit code 5" (M009 acceptance fix 5), measured in a real session with Claude's own wrapper
+/// (claude.exe 2.1.337, `Pkd` + launcher `E6t`): started directly (stdout = the output file) every exit code is the
+/// command's; through the cmd.exe launcher (`cmd /d /s /c "chcp ... & powershell ... > file 2>&1"`, all three streams
+/// NUL) cmd.exe itself ends with 0xC0000005 (its low byte is the 5 Claude shows), whatever the command did. The
+/// session environment carries `CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER=1`, which makes Claude start PowerShell
+/// directly. The launcher result is printed, not asserted (it documents the crash).
+#[test]
+#[ignore = "host: claude powershell wrapper"]
+fn host_claude_powershell_wrapper_spawned_like_claude_does() {
+    use crate::download::{NODE_ASSET, NODE_LICENSE_ASSET};
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cache = root.join(".tmp").join("m005-cache");
+    let (node, lic) = (cache.join(NODE_ASSET.filename), cache.join(NODE_LICENSE_ASSET.filename));
+    assert!(node.is_file() && lic.is_file(), "offline cache incomplete");
+    let top = project_tmp("m009-claude-ps-node");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    crate::setup::install_node(&dist, &node, &lic).expect("install node");
+    let bin = root.join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(bin);
+    let mut s = Session::start(&opts).expect("session");
+    let x = s.drive_root.clone();
+    std::fs::create_dir_all(dist.join("workspace").join("prj1")).unwrap();
+    std::fs::write(dist.join("workspace").join("run.js"), CLAUDE_WRAP_JS).unwrap();
+    let node_exe = dist.join("tools").join("node").join("node.exe");
+    let cl = crate::join_win32_args(&["node.exe", &format!("{x}run.js")]);
+    let (c, o) = s.run_command(&node_exe, &cl, 120).expect("node run");
+    println!("node exit {c}:\n{o}");
+    let outcomes = s.teardown();
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("ENV launcher-switch=1"), "the sandbox environment must carry CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER=1: {o}");
+    let exit_of = |name: &str| -> Option<String> {
+        o.lines().find_map(|l| l.strip_prefix(&format!("VARIANT {name} exit "))).map(|r| r.split_whitespace().next().unwrap_or("").to_string())
+    };
+    for (name, want) in [("direct-output", "0"), ("direct-native", "0"), ("direct-native-3", "3"), ("direct-failure", "1")] {
+        assert_eq!(exit_of(name).as_deref(), Some(want), "{name}: Claude's wrapper, started directly, must give the command's exit code: {o}");
+    }
+}
+/// M010 Step 6 measurement driver (not a pass/fail test): starts a real session with git and python installed,
+/// copies `.tmp\step6\scripts\*` to `X:\s6\` and runs `CODESBX_STEP6` = `<ps|py>|<file>|<args>` inside, printing the
+/// output. Used for the process-start, git-launcher, per-file and cmd-crash measurements and for `bench.ps1`.
+#[test]
+#[ignore = "host: step 6 measurements"]
+fn host_step6_measure() {
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let Ok(spec) = std::env::var("CODESBX_STEP6") else { return };
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let py_tar = root.join(".tmp").join("m005-cache").join(PYTHON_ASSET.filename);
+    let git_zip = root.join(".tmp").join("s24").join("dl").join(MINGIT_ASSET.filename);
+    let top = project_tmp("step6-run");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let bin = root.join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(bin);
+    let s = Session::start(&opts).expect("session");
+    crate::setup::install_python(&dist, &py_tar).expect("install python");
+    crate::setup::install_mingit_core(&dist, &git_zip).expect("install git");
+    if spec.starts_with("node|") {
+        use crate::download::{NODE_ASSET, NODE_LICENSE_ASSET};
+        let cache = root.join(".tmp").join("m005-cache");
+        crate::setup::install_node(&dist, &cache.join(NODE_ASSET.filename), &cache.join(NODE_LICENSE_ASSET.filename)).expect("install node");
+    }
+    let x = s.drive_root.clone();
+    let wsdir = dist.join("workspace").join("s6");
+    std::fs::create_dir_all(&wsdir).unwrap();
+    for e in std::fs::read_dir(root.join(".tmp").join("step6").join("scripts")).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), wsdir.join(e.file_name())).unwrap();
+    }
+    let mut it = spec.splitn(3, '|');
+    let (kind, file, args) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap_or(""));
+    let script = format!("{x}s6\\{file}");
+    let (exe, cl) = if kind == "node" {
+        (dist.join(r"tools\node\node.exe"), format!("node.exe {script} {args}"))
+    } else if kind == "py" {
+        (dist.join(r"tools\python\python.exe"), format!("python.exe {script} {args}"))
+    } else {
+        (
+            PathBuf::from(PS),
+            format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {script} {args}"),
+        )
+    };
+    let secs: u64 = std::env::var("CODESBX_STEP6_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(900);
+    let r = s.run_command(&exe, &cl, secs);
+    let mut s = s;
+    let outcomes = s.teardown();
+    match r {
+        Ok((c, o)) => println!("STEP6 exit {c}\n{o}\nSTEP6 END"),
+        Err(e) => println!("STEP6 ERROR {e}"),
+    }
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+}
+const GIT_BARE_CHECK_PS1: &str = r##"
+$ErrorActionPreference = 'Continue'
+$bad = 0
+$env:GIT_AUTHOR_NAME='t'; $env:GIT_COMMITTER_NAME='t'; $env:GIT_AUTHOR_EMAIL='t@example.invalid'; $env:GIT_COMMITTER_EMAIL='t@example.invalid'
+function Chk([string]$n, [bool]$ok, $d) { if (-not $ok) { $script:bad++ }; "CHK {0} {1}: {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $n, ("$d" -replace "[\r\n]+", ' / ') }
+$src = (Get-Command git.exe).Source
+Chk 'bare git is the real binary' ($src -like '*\tools\git\ucrt64\bin\git.exe') $src
+$o = git --version 2>&1; Chk 'git --version' ($LASTEXITCODE -eq 0) $o
+$o = git config --get core.fscache 2>&1; Chk 'seeded core.fscache' ("$o".Trim() -eq 'true') $o
+$o = git --exec-path 2>&1; Chk 'exec path exists' (Test-Path -LiteralPath "$o") $o
+New-Item -ItemType Directory -Force X:\g1 | Out-Null
+$o = git init -q X:\g1 2>&1; Chk 'init' ($LASTEXITCODE -eq 0) $o
+$o = git -C X:\g1 rev-parse --show-ref-format 2>&1; Chk 'reftable' ("$o".Trim() -eq 'reftable') $o
+Set-Content -Path X:\g1\a.txt -Value one
+git -C X:\g1 add a.txt 2>&1 | Out-Null
+$o = git -C X:\g1 commit -q -m first 2>&1; Chk 'commit' ($LASTEXITCODE -eq 0) $o
+Set-Content -Path X:\g1\.git\hooks\pre-commit -Value "#!/bin/sh`necho ran > .git/hook-ran.txt`nexit 1`n" -Encoding ASCII
+Set-Content -Path X:\g1\a.txt -Value two
+git -C X:\g1 add a.txt 2>&1 | Out-Null
+$o = git -C X:\g1 commit -q -m blocked 2>&1
+Chk 'pre-commit hook runs and blocks' (($LASTEXITCODE -ne 0) -and (Test-Path X:\g1\.git\hook-ran.txt)) "exit $LASTEXITCODE $o"
+Remove-Item X:\g1\.git\hooks\pre-commit
+git -C X:\g1 config alias.hi '!echo ok'
+$o = git -C X:\g1 hi 2>&1; Chk '! alias (sh.exe)' ("$o".Trim() -eq 'ok') $o
+$o = git clone -q X:\g1 X:\g2 2>&1; Chk 'local clone' ($LASTEXITCODE -eq 0 -and (Test-Path X:\g2\a.txt)) $o
+"protocol=https`nhost=example.invalid`nusername=u`npassword=p`n`n" | git -c credential.helper="store --file=X:/g1/cred" credential approve 2>&1 | Out-Null
+$o = "protocol=https`nhost=example.invalid`n`n" | git -c credential.helper="store --file=X:/g1/cred" credential fill 2>&1
+Chk 'credential helper (store) via git-core' ("$o" -match 'password=p') $o
+New-Item -ItemType Directory -Force X:\g3 | Out-Null
+$o = git -C X:\g3 status 2>&1; Chk 'non-repo folder: 128 not a git repository (ceiling)' (($LASTEXITCODE -eq 128) -and ("$o" -match 'not a git repository')) "exit $LASTEXITCODE $o"
+$o = git -C X:\g1 status --porcelain 2>&1; Chk 'status clean after hook run' ($LASTEXITCODE -eq 0) $o
+"BAD=$bad"
+"##;
+
+/// M010 Step 6: with the real `ucrt64\bin\git.exe` before the `cmd\git.exe` launcher on PATH, a bare `git`
+/// must still do everything the launcher did (hooks and `!` aliases through sh.exe, local clone, credential helper
+/// from git-core, repository discovery stop at the workspace root) and the seeded `core.fscache` must be active.
+#[test]
+#[ignore = "host: git by bare name"]
+fn host_git_bare_name_uses_the_real_binary() {
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git_zip = root.join(".tmp").join("s24").join("dl").join(MINGIT_ASSET.filename);
+    let top = project_tmp("step6-git-bare");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let bin = root.join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(bin);
+    let mut s = Session::start(&opts).expect("session");
+    crate::setup::install_mingit_core(&dist, &git_zip).expect("install git");
+    let ws = dist.join("workspace");
+    std::fs::write(ws.join("gitcheck.ps1"), GIT_BARE_CHECK_PS1).unwrap();
+    let x = s.drive_root.clone();
+    let cl = format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {x}gitcheck.ps1");
+    let r = s.run_command(Path::new(PS), &cl, 180);
+    let outcomes = s.teardown();
+    let (c, o) = r.expect("run check");
+    println!("exit {c}\n{o}");
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("BAD=0") && !o.contains("CHK FAIL"), "{o}");
+    assert!(o.contains("CHK PASS bare git is the real binary"), "{o}");
+}
+
+/// M011 Step 2b items 6b/6c, run inside the sandbox (base Python and a venv): multiprocessing works with the
+/// product sitecustomize (Pool, Manager, ProcessPoolExecutor, `compileall -j 0`), and https works with the
+/// stdlib (urllib, http.client) through SSL_CERT_FILE.
+const PY_CHECK: &str = r#"
+import os, sys, time, subprocess
+
+def sq(x):
+    return x * x
+
+def chk(name, f):
+    t = time.time()
+    try:
+        print(f"CHK PASS {name}: {f()} ({time.time() - t:.1f} s)", flush=True)
+    except BaseException as e:
+        print(f"CHK FAIL {name}: {type(e).__name__}: {str(e)[:300]}", flush=True)
+
+def pool():
+    import multiprocessing as mp
+    with mp.Pool(4) as p:
+        r = sum(p.map(sq, range(100)))
+    assert r == 328350, r
+    return r
+
+def manager():
+    import multiprocessing as mp
+    with mp.Manager() as m:
+        d = m.dict(); d["a"] = 1; l = m.list([1, 2]); l.append(3)
+        r = (dict(d), list(l))
+    assert r == ({"a": 1}, [1, 2, 3]), r
+    return r
+
+def ppe():
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(3) as ex:
+        r = sum(ex.map(sq, range(50)))
+    assert r == 40425, r
+    return r
+
+def compileall_j0():
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ctree-" + str(os.getpid()))
+    os.makedirs(d, exist_ok=True)
+    for i in range(60):
+        with open(os.path.join(d, f"m{i}.py"), "w") as f:
+            f.write(f"def f{i}(x):\n    return x + {i}\n")
+    r = subprocess.run([sys.executable, "-m", "compileall", "-q", "-j", "0", d], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, (r.returncode, r.stdout[-300:], r.stderr[-300:])
+    n = len(os.listdir(os.path.join(d, "__pycache__")))
+    assert n == 60, n
+    return f"exit 0, {n} pyc"
+
+def address():
+    import multiprocessing.connection as c
+    a = c.arbitrary_address("AF_PIPE")
+    assert a.startswith("\\\\.\\pipe\\LOCAL\\pyc-"), a
+    import sitecustomize
+    return sitecustomize.__file__
+
+def https_urllib():
+    import urllib.request
+    return urllib.request.urlopen("https://example.com", timeout=30).status
+
+def https_httpclient():
+    import http.client
+    c = http.client.HTTPSConnection("example.com", timeout=30)
+    c.request("GET", "/")
+    return c.getresponse().status
+
+def stores():
+    import ssl
+    return (os.environ.get("SSL_CERT_FILE"), ssl.create_default_context().cert_store_stats())
+
+if __name__ == "__main__":
+    print("PY", sys.executable, sys.prefix, flush=True)
+    for name, f in [("sitecustomize + LOCAL address", address), ("Pool map", pool), ("Manager", manager),
+                    ("ProcessPoolExecutor", ppe), ("compileall -j 0", compileall_j0), ("cert stores", stores),
+                    ("https urllib", https_urllib), ("https http.client", https_httpclient)]:
+        chk(name, f)
+"#;
+
+const PY_CHECK_PS1: &str = r#"
+$ErrorActionPreference = 'Continue'
+"SSL_CERT_FILE=$env:SSL_CERT_FILE"
+"== base python"
+python X:\pycheck.py 2>&1 | ForEach-Object { "$_" }
+"== venv"
+python -m venv X:\venv1 2>&1 | ForEach-Object { "$_" }
+"venv exit $LASTEXITCODE"
+X:\venv1\Scripts\python.exe X:\pycheck.py 2>&1 | ForEach-Object { "$_" }
+"== other tools with SSL_CERT_FILE set"
+$c = curl.exe -s -o NUL -w '%{http_code}' https://example.com; "curl $LASTEXITCODE $c"
+if ($LASTEXITCODE -eq 0 -and $c -eq '200') { 'CHK PASS curl https' } else { 'CHK FAIL curl https' }
+$g = git ls-remote https://github.com/git/git.git HEAD 2>&1 | Out-String; "git $LASTEXITCODE $g"
+if ($LASTEXITCODE -eq 0) { 'CHK PASS git https' } else { 'CHK FAIL git https' }
+$node = Get-Command node.exe -ErrorAction SilentlyContinue
+if ($node) {
+  $n = & $node.Source -e "require('https').get('https://example.com',r=>{console.log(r.statusCode)}).on('error',e=>console.log('ERR '+e.message))" 2>&1 | Out-String
+  "node $n"
+  if ($n.Trim() -eq '200') { 'CHK PASS node https' } else { 'CHK FAIL node https' }
+} else { 'node not on PATH (skipped)' }
+"#;
+
+#[test]
+#[ignore = "host: python multiprocessing + https in a session (headless, internet)"]
+fn host_python_multiprocessing_and_https_in_a_session() {
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cache = root.join(".tmp").join("m005-cache");
+    let py_tar = cache.join(PYTHON_ASSET.filename);
+    let git_zip = root.join(".tmp").join("s24").join("dl").join(MINGIT_ASSET.filename);
+    let top = project_tmp("m011-python");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let bin = root.join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    // the tools before the session, so the session env sees the CA file (grants first: the installs inherit them)
+    let (ac, _) = ensure_appcontainer_profile().unwrap();
+    stamp_dist_acls(&dist, &ac).unwrap();
+    crate::setup::install_python(&dist, &py_tar).unwrap();
+    crate::setup::install_mingit_core(&dist, &git_zip).unwrap();
+    let node = cache.join(crate::download::NODE_ASSET.filename);
+    let lic = cache.join(crate::download::NODE_LICENSE_ASSET.filename);
+    if node.is_file() && lic.is_file() {
+        crate::setup::install_node(&dist, &node, &lic).unwrap();
+    }
+    // an install made before this step has the old file: the launch must put the current one in place
+    let site = dist.join(r"tools\python\Lib\sitecustomize.py");
+    std::fs::write(&site, "import nt\n").unwrap();
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(bin);
+    let mut s = Session::start(&opts).expect("session");
+    let restaged = std::fs::read(&site).unwrap() == crate::setup::SITECUSTOMIZE_PY.as_bytes();
+    let ws = dist.join("workspace");
+    std::fs::write(ws.join("pycheck.py"), PY_CHECK).unwrap();
+    std::fs::write(ws.join("pycheck.ps1"), PY_CHECK_PS1).unwrap();
+    let x = s.drive_root.clone();
+    let mut node_path = String::new();
+    if dist.join(r"tools\node\node.exe").is_file() {
+        node_path = format!("$env:PATH = '{};' + $env:PATH; ", dist.join(r"tools\node").display());
+    }
+    let cl = format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"{node_path}& {x}pycheck.ps1\"");
+    let r = s.run_command(Path::new(PS), &cl, 600);
+    let outcomes = s.teardown();
+    let (c, o) = r.expect("run check");
+    println!("exit {c}\n{o}");
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+    assert!(restaged, "the launch re-staged sitecustomize.py");
+    assert!(o.contains(r"SSL_CERT_FILE=") && o.contains("cacert.pem"), "{o}");
+    assert!(!o.contains("CHK FAIL"), "{o}");
+    // 8 Python checks twice (base and venv) + curl + git (+ node)
+    assert!(o.matches("CHK PASS").count() >= 18, "{o}");
+    assert!(o.contains("venv1"), "{o}");
+}

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#111E38"/>
+      <stop offset="100%" stop-color="#091122"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#56CCF2"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="gradL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5CD4F8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="gradR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#409CFF"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="coreGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7DF9FF"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <clipPath id="upperHalf"><rect x="0" y="0" width="512" height="256.0"/></clipPath>
+    <clipPath id="lowerHalf"><rect x="0" y="256.0" width="512" height="256.0"/></clipPath>
+  </defs>
+  <rect x="28.2" y="28.2" width="455.7" height="455.7" rx="20.0" fill="url(#bgDark)" stroke="url(#rimGrad)" stroke-opacity="0.55" stroke-width="5.5"/>
+  <polygon points="256,217.7 299.8,256 256,294.3 212.2,256" fill="url(#coreGrad)"/>
+  <g clip-path="url(#upperHalf)">
+    <polygon points="445.4,90.6 315.0,90.6 311.4,92.0 128.6,251.9 128.6,260.1 311.4,420.0 315.0,421.4 445.4,421.4 445.4,372.2 331.4,372.2 198.6,256.0 331.4,139.8 445.4,139.8" fill="url(#gradR)"/>
+    <polygon points="66.6,90.6 197.0,90.6 200.6,92.0 383.4,251.9 383.4,260.1 200.6,420.0 197.0,421.4 66.6,421.4 66.6,372.2 180.6,372.2 313.4,256.0 180.6,139.8 66.6,139.8" fill="url(#gradL)" stroke="#091122" stroke-width="10" stroke-linejoin="miter"/>
+    <polygon points="66.6,90.6 197.0,90.6 200.6,92.0 383.4,251.9 383.4,260.1 200.6,420.0 197.0,421.4 66.6,421.4 66.6,372.2 180.6,372.2 313.4,256.0 180.6,139.8 66.6,139.8" fill="url(#gradL)"/>
+  </g>
+  <g clip-path="url(#lowerHalf)">
+    <polygon points="66.6,90.6 197.0,90.6 200.6,92.0 383.4,251.9 383.4,260.1 200.6,420.0 197.0,421.4 66.6,421.4 66.6,372.2 180.6,372.2 313.4,256.0 180.6,139.8 66.6,139.8" fill="url(#gradL)"/>
+    <polygon points="445.4,90.6 315.0,90.6 311.4,92.0 128.6,251.9 128.6,260.1 311.4,420.0 315.0,421.4 445.4,421.4 445.4,372.2 331.4,372.2 198.6,256.0 331.4,139.8 445.4,139.8" fill="url(#gradR)" stroke="#091122" stroke-width="10" stroke-linejoin="miter"/>
+    <polygon points="445.4,90.6 315.0,90.6 311.4,92.0 128.6,251.9 128.6,260.1 311.4,420.0 315.0,421.4 445.4,421.4 445.4,372.2 331.4,372.2 198.6,256.0 331.4,139.8 445.4,139.8" fill="url(#gradR)"/>
+  </g>
+</svg>
