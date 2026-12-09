@@ -33,6 +33,7 @@ The host changes of a session (the drive letter, its Explorer label and icon in 
   - your user name and the computer name: the Windows account name is visible (for example `whoami` or `WindowsIdentity`) even though the `USERNAME` variable is empty;
   - session details: the MachineGuid, parts of your HKCU registry (including recent documents), the last-input time, system parameters including the wallpaper path, and listings of `System32` and `Program Files`.
 - **The workspace is fully writable, with no isolation between projects.** Everything inside can read, change and delete every project in `workspace\` (`X:\` is the whole workspace). Use Git and backups, and keep anything an agent must not touch outside `workspace\`.
+- **Files from the sandbox are untrusted outside it.** Everything inside can write every file in `workspace\` and in `data\sandbox-home\`. Agent hooks run inside the sandbox and stay contained, but code planted in a project runs with your full rights if you use the project on the host: git (`.git\hooks\`, `.git\config`), a build or install (build scripts, `package.json` scripts, `setup.py`, Makefile, `.envrc`), or your normal IDE (`.vscode\` tasks, settings, launch configs). Work on these projects only inside code-sbx. Before using one outside, check `.git\hooks`, `.git\config`, `.vscode\` and the build scripts, or take only the files you need (for example a fresh clone of your pushed branch instead of the folder). Never point other tools on the host (backup scripts that execute, CI runners, sync tools that run hooks) at `workspace\` or `data\sandbox-home\`.
 - **Host paths in tools.** Python virtual environments and some tools print the real host path of the workspace and the sandbox home. Install in a short path without your user name (for example `D:\code-sbx`) so that less personal data shows.
 - **System message boxes.** Code inside can make Windows show a system message box on your desktop. code-sbx warns (badge and banner) and logs it. A few crash cases can still show a box; a program that causes boxes repeatedly may be ended.
 - **After a crash (L6).** If code-sbx itself is killed or crashes (it does not run its teardown on a crash), the drive letter, the window-station access entry and other session leftovers stay until you run `code-sbx.exe cleanup-host` or start code-sbx again. Run `cleanup-host` after any crash.
@@ -66,8 +67,8 @@ All programs inside share one set of limits (`[limits]` in `sandbox.toml`; put y
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `memory_warn` | `"20%"`, at least 2560 MB | Banner in the window and a line in `data\security.log` (at most every 10 minutes). Nothing is stopped. |
-| `memory_max` | `"50%"`, at least 4096 MB | A program inside that asks for more memory gets an out-of-memory error. |
+| `memory_warn` | `"50%"`, at least 2560 MB | Banner in the window and a line in `data\security.log` (at most every 10 minutes). Nothing is stopped. |
+| `memory_max` | `"75%"`, at least 4096 MB | A program inside that asks for more memory gets an out-of-memory error. |
 | `processes_warn` | `150` | Banner and log line when this many processes run inside at once. |
 | `processes_max` | `500` (minimum 64) | A new program inside cannot start while this many run. |
 
@@ -77,19 +78,19 @@ An invalid value gives a warning and the default. The settings, warnings and a u
 
 ## 4. Logs
 
-`code-sbx.exe diagnose` (or `diagnose.bat`) writes extra logs to `data\diagnose\<time>\`: launch step timings, process start and exit (image name and exit code, no command line), copies of the `security.log` and `ide-net.log` lines, and a redacted `report.txt`. `code-sbx.exe report` writes the same kind of redacted report to `data\report-<time>.txt`. The reports never include `mcp-shell.log`, sign-in files or settings files. Nothing is uploaded.
+`code-sbx.exe diagnose` (or `diagnose.bat`) writes extra logs to `data\diagnose\<time>\`: launch step timings, process start and exit (image name and exit code, no command line), copies of the `security.log` and `ide-net.log` lines, and a redacted `report.txt`. The raw logs in that folder are not redacted (attach only `report.txt`), and the `ide-net.log` copy has URL paths and queries cut. `code-sbx.exe report` writes the same kind of redacted report to `data\report-<time>.txt` (the newest 5 are kept). Redaction covers the user name, computer name, install paths (also JSON-escaped, URL-encoded and 8.3 short forms) and e-mail addresses; host names and IP addresses, for example of a company network, are not removed. The reports never include `mcp-shell.log`, sign-in files or settings files. Nothing is uploaded.
 
 `code-sbx.exe log` shows where the logs are, their sizes, what they hold and never hold, and the last 40 lines of `data\security.log` (`--all`: the whole file). It only reads.
 
 | File | Holds |
 | :--- | :--- |
 | `data\security.log` (+ `.1`, 8 MiB each) | Watcher start/stop; system message boxes on your desktop (for a box blamed on a sandbox program: its name, process ID and up to 200 characters of the box text); hidden windows closed (program name, process ID, window class; never the title); repeat-offender actions; limit settings, warnings and usage (no program names). |
-| `data\ide-net.log` (+ `.1`) | IDE window, bridge and tunnel decisions: method, host, port, path without query, byte counts; link and paste requests (host name only). Emptied at each launch. |
+| `data\ide-net.log` (+ `.1`, `.2`) | IDE window, bridge and tunnel decisions: method, host, port, path without query, byte counts; link and paste requests (host name only). Each launch starts a new file; the two previous launches are kept. |
 | `data\host-changes.log` | The AppContainer profile, window-station access entry and drive letter code-sbx set up. |
 | `data\boundary-audit.log` | Paths the boundary hook refused or warned about (`code-sbx.exe audit`). |
 | `data\sandbox-home\code-sbx\mcp-shell.log` | Commands Antigravity's agent ran through `sbx-shell` (command text and folder cut at 300 characters, exit code, duration, output sizes; never the output). Programs inside can change this file. |
 
-The logs never hold file contents, command output, passwords, sign-in tokens, cookies, URL queries or request bodies. Exception: `mcp-shell.log` keeps a command as the agent wrote it, so a secret typed into a command line ends up there. The logs stay on your PC; code-sbx sends them nowhere. You can delete them while code-sbx is closed.
+The logs are not designed to hold file contents, command output, passwords, sign-in tokens, cookies, URL queries or request bodies. They can contain the text of a box (a message window of a program in the sandbox) and the image names of processes (for example `node.exe`), and the diagnose folder's raw logs are not redacted. Exception: `mcp-shell.log` keeps a command as the agent wrote it, so a secret typed into a command line ends up there. The logs stay on your PC; code-sbx sends them nowhere. You can delete them while code-sbx is closed.
 
 ---
 

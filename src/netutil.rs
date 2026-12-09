@@ -37,6 +37,8 @@ pub struct NetLog {
     recent: Mutex<VecDeque<String>>,
     /// diagnose mode: every line is also written to this log (a copy in the diagnose folder)
     tee: Mutex<Option<Arc<NetLog>>>,
+    /// URLs in the lines teed away are cut to scheme, host and port (diagnose copy of ide-net.log)
+    tee_reduce: std::sync::atomic::AtomicBool,
 }
 
 /// Default size cap of a log file (tests and small logs): above it the file is rolled once to `<name>.1`.
@@ -54,18 +56,28 @@ struct LogFile {
     cap: u64,
 }
 
-/// Start of a session log: the file of the previous launch becomes `<name>.1` (an older `.1` is replaced, so
-/// one generation is kept and the total stays within twice the size cap), and the log starts empty. When the
-/// rename fails the old file is removed instead (the log never grows past the cap).
+/// Start of a session log: the file of the previous launch becomes `<name>.1` and the older `.1` becomes `.2`
+/// (two previous launches are kept, so a quick relaunch does not destroy the log of the launch before; the
+/// total stays within three times the size cap), and the log starts empty. When a rename fails the old file
+/// is removed instead (the log never grows past the cap).
 pub fn rotate_session_log(path: &Path) {
-    let mut old = path.to_path_buf().into_os_string();
-    old.push(".1");
-    let old = std::path::PathBuf::from(old);
+    let suffixed = |n: u32| {
+        let mut s = path.to_path_buf().into_os_string();
+        s.push(format!(".{n}"));
+        std::path::PathBuf::from(s)
+    };
+    let (one, two) = (suffixed(1), suffixed(2));
     if std::fs::symlink_metadata(path).is_err() {
         return;
     }
-    let _ = std::fs::remove_file(&old);
-    if std::fs::rename(path, &old).is_err() {
+    if std::fs::symlink_metadata(&one).is_ok() {
+        let _ = std::fs::remove_file(&two);
+        if std::fs::rename(&one, &two).is_err() {
+            let _ = std::fs::remove_file(&one);
+        }
+    }
+    let _ = std::fs::remove_file(&one);
+    if std::fs::rename(path, &one).is_err() {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -161,7 +173,7 @@ impl NetLog {
             LogFile { path: Some(p.to_path_buf()), file: f, size, cap }
         });
         let file = file.unwrap_or(LogFile { path: None, file: None, size: 0, cap });
-        Arc::new(Self { file: Mutex::new(file), recent: Mutex::new(VecDeque::new()), tee: Mutex::new(None) })
+        Arc::new(Self { file: Mutex::new(file), recent: Mutex::new(VecDeque::new()), tee: Mutex::new(None), tee_reduce: Default::default() })
     }
 
     /// From now on every line is also written to `other` (diagnose mode; `other` must not tee back).
@@ -169,6 +181,12 @@ impl NetLog {
         if let Ok(mut t) = self.tee.lock() {
             *t = other;
         }
+    }
+
+    /// Like [`Self::set_tee`], but request paths and queries of URLs are dropped in the copy (host only).
+    pub fn set_tee_urls_reduced(&self, other: Option<Arc<NetLog>>) {
+        self.tee_reduce.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.set_tee(other);
     }
 
     pub fn log(&self, line: &str) {
@@ -184,7 +202,11 @@ impl NetLog {
         }
         let tee = self.tee.lock().ok().and_then(|t| t.clone());
         if let Some(t) = tee {
-            t.log(&clean);
+            if self.tee_reduce.load(std::sync::atomic::Ordering::SeqCst) {
+                t.log(&crate::report::reduce_urls(&clean));
+            } else {
+                t.log(&clean);
+            }
         }
     }
 
@@ -880,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn the_session_log_keeps_one_previous_generation() {
+    fn the_session_log_keeps_two_previous_generations() {
         let d = std::env::current_dir().unwrap().join(".tmp").join(format!("rotate-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("ide-net.log");
@@ -893,8 +915,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "launch 1\n");
         std::fs::write(&p, "launch 2\n").unwrap();
         rotate_session_log(&p);
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), "launch 2\n", "one generation only");
-        assert!(!p.exists() && !d.join("ide-net.log.2").exists());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "launch 2\n");
+        assert_eq!(std::fs::read_to_string(d.join("ide-net.log.2")).unwrap(), "launch 1\n");
+        std::fs::write(&p, "launch 3\n").unwrap();
+        rotate_session_log(&p);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "launch 3\n");
+        assert_eq!(std::fs::read_to_string(d.join("ide-net.log.2")).unwrap(), "launch 2\n", "only two generations");
+        assert!(!p.exists() && !d.join("ide-net.log.3").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

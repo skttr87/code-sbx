@@ -41,7 +41,7 @@ pub enum MemoryValue {
 }
 
 impl MemoryValue {
-    /// `"20%"`, `"4096"`, `"4096 MB"`, `4096` (MB) or `0` / `"0"` (off). `None` = invalid.
+    /// `"50%"`, `"4096"`, `"4096 MB"`, `4096` (MB) or `0` / `"0"` (off). `None` = invalid.
     fn parse(v: &TomlValue) -> Option<MemoryValue> {
         let mb = |n: u64| if n == 0 { MemoryValue::Off } else { MemoryValue::Mb(n) };
         match v {
@@ -86,7 +86,7 @@ pub const MEMORY_WARN_FLOOR: u64 = 2560 << 20;
 /// Lowest hard memory limit: 4 GB (the IDE stack alone is about 1.3 GB).
 pub const MEMORY_MAX_FLOOR: u64 = 4096 << 20;
 
-/// `[limits]` (M011 Step 2b; defaults decided by Ihsan 2026-12-09 from spike S34).
+/// `[limits]` (M011 Step 2b; defaults decided by Ihsan 2026-12-10: 50 % / 75 %).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitsConfig {
     pub memory_warn: MemoryValue,
@@ -98,8 +98,8 @@ pub struct LimitsConfig {
 impl Default for LimitsConfig {
     fn default() -> Self {
         LimitsConfig {
-            memory_warn: MemoryValue::Percent(20),
-            memory_max: MemoryValue::Percent(50),
+            memory_warn: MemoryValue::Percent(50),
+            memory_max: MemoryValue::Percent(75),
             processes_warn: 150,
             processes_max: 500,
         }
@@ -749,9 +749,9 @@ mod tests {
         assert_eq!(p("memory_warn = 30 %").memory_warn, MemoryValue::Percent(30));
         assert_eq!(p("memory_max = 8192MB").memory_max, MemoryValue::Mb(8192));
         // not understood: warning + default
-        assert_eq!(p("memory_max = 8GB").memory_max, MemoryValue::Percent(50));
-        assert_eq!(p("memory_max = 50.5").memory_max, MemoryValue::Percent(50));
-        assert_eq!(p("memory_warn = lots").memory_warn, MemoryValue::Percent(20));
+        assert_eq!(p("memory_max = 8GB").memory_max, MemoryValue::Percent(75));
+        assert_eq!(p("memory_max = 50.5").memory_max, MemoryValue::Percent(75));
+        assert_eq!(p("memory_warn = lots").memory_warn, MemoryValue::Percent(50));
         assert_eq!(p("processes_max = 5e2").processes_max, 500);
         assert_eq!(p("processes_warn = many").processes_warn, 150);
         // other sections keep the strict syntax
@@ -773,22 +773,26 @@ mod tests {
     #[test]
     fn limits_default_to_the_decided_values_and_resolve_with_floors() {
         let d = LimitsConfig::default();
-        assert_eq!(d, LimitsConfig { memory_warn: MemoryValue::Percent(20), memory_max: MemoryValue::Percent(50), processes_warn: 150, processes_max: 500 });
+        assert_eq!(d, LimitsConfig { memory_warn: MemoryValue::Percent(50), memory_max: MemoryValue::Percent(75), processes_warn: 150, processes_max: 500 });
         assert_eq!(SandboxConfig::parse_toml(DEFAULT_SANDBOX_TOML).unwrap().limits, d);
         const GB: u64 = 1 << 30;
-        // 14 GB host (the test PC): 20 % = 2.8 GB, 50 % = 7 GB
+        // 14 GB host (the test PC): 50 % = 7 GB, 75 % = 10.5 GB
         let r = d.resolve(14 * GB);
-        assert_eq!((r.memory_warn, r.memory_max, r.processes_warn, r.processes_max), (14 * GB * 20 / 100, 7 * GB, 150, 500));
-        // 8 GB host: 20 % = 1.6 GB -> floor 2.5 GB; 50 % = 4 GB
+        assert_eq!((r.memory_warn, r.memory_max, r.processes_warn, r.processes_max), (7 * GB, 14 * GB * 75 / 100, 150, 500));
+        // 8 GB host: 4 GB / 6 GB
         let r = d.resolve(8 * GB);
-        assert_eq!((r.memory_warn, r.memory_max), (MEMORY_WARN_FLOOR, 4 * GB));
-        // 4 GB host: both floors
+        assert_eq!((r.memory_warn, r.memory_max), (4 * GB, 6 * GB));
+        // 4 GB host: 2 GB / 3 GB -> both floors
         let r = d.resolve(4 * GB);
         assert_eq!((r.memory_warn, r.memory_max), (MEMORY_WARN_FLOOR, MEMORY_MAX_FLOOR));
-        // 64 GB host: 12.8 GB / 32 GB
+        // 64 GB host: 32 GB / 48 GB
         let r = d.resolve(64 * GB);
-        assert_eq!((r.memory_warn, r.memory_max), (64 * GB * 20 / 100, 32 * GB));
-        // off stays off; absolute MB below the floor is raised
+        assert_eq!((r.memory_warn, r.memory_max), (32 * GB, 48 * GB));
+        // the warning stays below the hard limit for every RAM size (floors included)
+        for mb in (1u64..=2048).chain([4096, 6000, 8192, 10_000, 16_384, 1 << 20]) {
+            let r = d.resolve(mb << 20);
+            assert!(r.memory_warn < r.memory_max, "{mb} MB: {} !< {}", r.memory_warn, r.memory_max);
+        }        // off stays off; absolute MB below the floor is raised
         let c = LimitsConfig { memory_warn: MemoryValue::Off, memory_max: MemoryValue::Mb(1000), processes_warn: 0, processes_max: 0 };
         let r = c.resolve(14 * GB);
         assert_eq!((r.memory_warn, r.memory_max, r.processes_warn, r.processes_max), (0, MEMORY_MAX_FLOOR, 0, 0));
@@ -810,8 +814,8 @@ mod tests {
         assert_eq!(p("memory_max = \"0%\"").memory_max, MemoryValue::Off);
         assert_eq!(p("memory_warn = \"30%\"").memory_warn, MemoryValue::Percent(30));
         for bad in ["-5", "\"101%\"", "\"lots\"", "\"8 GB\"", "true", "[\"1\"]", "\"%\"", "\"-1%\""] {
-            assert_eq!(p(&format!("memory_max = {bad}")).memory_max, MemoryValue::Percent(50), "{bad}");
-            assert_eq!(p(&format!("memory_warn = {bad}")).memory_warn, MemoryValue::Percent(20), "{bad}");
+            assert_eq!(p(&format!("memory_max = {bad}")).memory_max, MemoryValue::Percent(75), "{bad}");
+            assert_eq!(p(&format!("memory_warn = {bad}")).memory_warn, MemoryValue::Percent(50), "{bad}");
         }
         assert_eq!(p("processes_max = 800").processes_max, 800);
         assert_eq!(p("processes_max = \"800\"").processes_max, 800);

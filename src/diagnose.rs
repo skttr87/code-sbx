@@ -1,11 +1,13 @@
-﻿//! Diagnose mode (M011 Step 8, 3b): `code-sbx.exe diagnose` is the normal `open` flow with extra logging
+//! Diagnose mode (M011 Step 8, 3b): `code-sbx.exe diagnose` is the normal `open` flow with extra logging
 //! into `data\diagnose\<time>\` (host-only: the folder is created after the session start has stamped the
 //! `data\` permissions, so it inherits them). Nothing about the sandbox, token, job limits or window
 //! rules changes; only logs are added: launch step timings, process start and exit (image name and exit
 //! code, never a command line), a copy of `security.log` (usage every minute) and `ide-net.log` lines
 //! (window, navigation, process failure, network decisions by host, refused clipboard reads).
-//! On close the redacted report (with these logs) is written into the folder and opened in Notepad,
-//! with the folder in Explorer.
+//! The raw logs stay in the folder (useful locally, NOT redacted); on close the redacted report (with these
+//! logs) is written into it as `report.txt` and opened in Notepad. The folder is not opened: attach only
+//! `report.txt`. The `ide-net.log` copy has URL paths and queries dropped (host only); bare request paths in
+//! its lines are not cut, so only the report is safe to attach.
 //!
 //! At the start, diagnose folders older than 7 days, and all but the newest 3, are removed. Only folders
 //! with our name pattern are touched, and no link is ever followed.
@@ -23,7 +25,7 @@ pub const KEEP_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const KEEP_COUNT: usize = 3;
 /// Interval of the usage line in diagnose mode.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
-pub const CLOSING_LINE: &str = "Read it, then attach it to a GitHub issue.";
+pub const CLOSING_LINE: &str = "Read it, then attach it to a GitHub issue. Attach only report.txt.";
 /// Cap of each diagnose log file (rolled once to `.1`).
 const LOG_CAP: u64 = 4 * 1024 * 1024;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -64,11 +66,19 @@ pub fn remove_tree_no_follow(path: &Path) -> std::io::Result<()> {
 
 /// Removes the diagnose folders that are too old or too many; returns the names removed.
 pub fn prune(diag_root: &Path) -> Vec<String> {
+    prune_except(diag_root, None)
+}
+
+/// Like [`prune`], but the folder named `current` (the run in progress) is never touched or counted.
+pub fn prune_except(diag_root: &Path, current: Option<&str>) -> Vec<String> {
     let Ok(rd) = fs::read_dir(diag_root) else { return Vec::new() };
     let now = SystemTime::now();
     let mut entries = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
+        if current == Some(name.as_str()) {
+            continue;
+        }
         // only real folders of our pattern (a link with such a name is left alone)
         let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
         if !m.is_dir() || m.file_type().is_symlink() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -278,5 +288,19 @@ mod tests {
         src.set_tee(d.net_copy());
         src.log("window: navigation starting");
         assert!(fs::read_to_string(dir.join("ide-net.log")).unwrap().contains("window: navigation starting"));
+        // the ide-net copy keeps the host only of a URL
+        let src2 = NetLog::new(None);
+        src2.set_tee_urls_reduced(d.net_copy());
+        src2.log("tunnel: GET https://example.org/private/path?tkn=1 ok");
+        let copy = fs::read_to_string(dir.join("ide-net.log")).unwrap();
+        assert!(copy.contains("GET https://example.org ok") && !copy.contains("private"), "{copy}");
+        // the folder of the current run is never pruned, even when it would be surplus
+        let root = top.join("data").join(DIAGNOSE_DIR);
+        let cur = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for n in ["29990101-000001", "29990102-000001", "29990103-000001", "29990104-000001"] {
+            fs::create_dir(root.join(n)).unwrap();
+        }
+        let removed = prune_except(&root, Some(&cur));
+        assert!(!removed.contains(&cur) && dir.is_dir(), "{removed:?}");
     }
 }

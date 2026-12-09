@@ -38,7 +38,7 @@ pub struct OpenArgs {
     pub accept_host_changes: bool,
     /// `diagnose`: the normal start plus extra logging (M011 Step 8, 3b)
     pub diagnose: bool,
-    /// `--no-open` (diagnose, tests): the report is written but not opened in Notepad and Explorer
+    /// `--no-open` (diagnose, tests): the report is written but not opened in Notepad
     pub no_open: bool,
 }
 
@@ -681,11 +681,11 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     session.job.start_limit_reports(crate::job::limit_report_sink(security_log, warnings.notice_fn()));
 
     let log_file = data_dir.join(NET_LOG_FILE);
-    // F5: the previous launch's log is kept as .1 (one generation), the new launch starts empty
+    // F5: the previous launch's log is kept as .1, the one before as .2, the new launch starts empty
     crate::netutil::rotate_session_log(&log_file);
     let net_log = NetLog::with_cap(Some(&log_file), crate::netutil::IDE_NET_LOG_CAP);
     if let Some(d) = &diag {
-        net_log.set_tee(d.net_copy());
+        net_log.set_tee_urls_reduced(d.net_copy());
         d.step("watcher, sweeper and limits started", t_seed.elapsed());
     }
     let parts = run_parts(
@@ -781,11 +781,12 @@ pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
 }
 
 /// Diagnose mode at the end: the redacted report (with the diagnose logs) goes into the diagnose folder and
-/// is opened in Notepad, the folder in Explorer; one line says what to do with it. Nothing is uploaded.
+/// is opened in Notepad (the folder is not opened); one line says what to do with it. Nothing is uploaded.
+/// A launch that failed before the session started has no folder (it is made after the session start): then
+/// nothing is created and there is no report.
 fn finish_diagnose(dist_root: &Path, d: &Diagnose, no_open: bool) {
-    let dir = d.dir().or_else(|| d.open_folder().ok());
-    let Some(dir) = dir else {
-        eprintln!("code-sbx diagnose: no diagnose folder could be created, so there is no report");
+    let Some(dir) = d.dir() else {
+        eprintln!("code-sbx diagnose: the launch ended before the session started, so there is no diagnose folder and no report");
         return;
     };
     let text = crate::report::build_report(
@@ -805,9 +806,6 @@ fn finish_diagnose(dist_root: &Path, d: &Diagnose, no_open: bool) {
     println!("{}", crate::diagnose::CLOSING_LINE);
     if !no_open {
         if let Err(e) = crate::report::open_in_notepad(&file) {
-            eprintln!("code-sbx diagnose: {e}");
-        }
-        if let Err(e) = crate::report::open_folder_in_explorer(&dir) {
             eprintln!("code-sbx diagnose: {e}");
         }
     }

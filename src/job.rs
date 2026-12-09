@@ -151,6 +151,8 @@ fn exit_code_of(pid: u32) -> Option<u32> {
 fn log_process_event(shared: &PortShared, event: &str, pid: u32) {
     let mut g = shared.procs.lock().unwrap_or_else(|e| e.into_inner());
     let Some(p) = g.as_mut() else { return };
+    // at exit only a PID recorded at start is looked at (a reused PID would name another process): else "?"
+    let mut recorded = false;
     let image = if event == "start" {
         let name = image_name_of(pid).unwrap_or_else(|| "?".to_string());
         if p.images.len() < PROC_IMAGES_MAX {
@@ -158,9 +160,11 @@ fn log_process_event(shared: &PortShared, event: &str, pid: u32) {
         }
         name
     } else {
-        p.images.remove(&pid).or_else(|| image_name_of(pid)).unwrap_or_else(|| "?".to_string())
+        let img = p.images.remove(&pid);
+        recorded = img.is_some();
+        img.unwrap_or_else(|| "?".to_string())
     };
-    let code = (event != "start").then(|| exit_code_of(pid)).flatten();
+    let code = (event != "start" && recorded).then(|| exit_code_of(pid)).flatten();
     p.log.log(&format_process_line(&crate::netutil::local_stamp(), event, pid, &image, code));
 }
 

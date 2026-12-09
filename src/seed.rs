@@ -90,31 +90,80 @@ try {
   var defaults = __DEFAULTS__;
   var proto = Element.prototype;
   var orig = proto.getAttribute;
+  var reported = false;
+  // one data-free report to the host (fixed shape, see parse_defaults_message)
+  function report(applied, reason) {
+    if (reported) { return; }
+    reported = true;
+    try {
+      var m = { type: 'codesbx-defaults', applied: applied };
+      if (!applied) { m.reason = reason; }
+      window.chrome.webview.postMessage(m);
+    } catch (e) {}
+  }
   // the workbench reads its construction options once from this element; add our defaults to them
   proto.getAttribute = function (name) {
     var v = orig.apply(this, arguments);
     try {
       if (name === 'data-settings' && this.id === 'vscode-workbench-web-configuration' && typeof v === 'string') {
         proto.getAttribute = orig;
-        var cfg = JSON.parse(v);
-        var d = cfg.configurationDefaults || {};
-        for (var k in defaults) { if (!(k in d)) { d[k] = defaults[k]; } }
-        cfg.configurationDefaults = d;
-        return JSON.stringify(cfg);
+        try {
+          var cfg = JSON.parse(v);
+          var d = cfg.configurationDefaults || {};
+          for (var k in defaults) { if (!(k in d)) { d[k] = defaults[k]; } }
+          cfg.configurationDefaults = d;
+          var out = JSON.stringify(cfg);
+          report(true);
+          return out;
+        } catch (e) { report(false, 'parse'); }
       }
     } catch (e) { proto.getAttribute = orig; }
     return v;
   };
+  // the element was never read in time: say so
+  document.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () { if (!reported) { proto.getAttribute = orig; report(false, 'timeout'); } }, __TIMEOUT_MS__);
+  });
 } catch (e) {}
 })();
 "#;
 
+/// Milliseconds after DOMContentLoaded without a read of the configuration element before "not applied" is reported.
+const WEB_DEFAULTS_TIMEOUT_MS: u32 = 8000;
+
+/// What the defaults script reported (the only shapes the host accepts, in this exact form).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultsOutcome {
+    Applied,
+    /// reason class: `timeout` (element never read) or `parse` (its JSON did not parse)
+    NotApplied(&'static str),
+}
+
+/// Parse the exact message the defaults script posts; anything else (extra keys, other order, other reason) is `None`.
+pub fn parse_defaults_message(json: &str) -> Option<DefaultsOutcome> {
+    const HEAD: &str = "{\"type\":\"codesbx-defaults\",\"applied\":";
+    let rest = json.strip_prefix(HEAD)?;
+    if rest == "true}" {
+        return Some(DefaultsOutcome::Applied);
+    }
+    match rest {
+        "false,\"reason\":\"timeout\"}" => Some(DefaultsOutcome::NotApplied("timeout")),
+        "false,\"reason\":\"parse\"}" => Some(DefaultsOutcome::NotApplied("parse")),
+        _ => None,
+    }
+}
+
+/// True when `json` starts like a defaults report (routes it to the strict parser, never to the page-message record).
+pub fn is_defaults_candidate(json: &str) -> bool {
+    json.starts_with("{\"type\":\"codesbx-defaults\"")
+}
 /// The script added with the other document scripts: in the top-level IDE document only, it adds
 /// [`WEB_DEFAULTS`] to the workbench's `configurationDefaults` (one read of the configuration element).
 pub fn web_defaults_script(ide_origin: &str) -> String {
     WEB_DEFAULTS_JS
         .replace("__IDE_ORIGIN__", ide_origin.trim_end_matches('/'))
         .replace("__DEFAULTS__", &web_defaults_json())
+        .replace("__TIMEOUT_MS__", &WEB_DEFAULTS_TIMEOUT_MS.to_string())
 }
 
 /// Read ``file`` (below ``base``, link-safe, size-capped), apply ``merge``, write it back atomically.
@@ -310,6 +359,41 @@ pub fn seed_all(dist_root: &Path, cfg: &SandboxConfig) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn defaults_message_accepts_only_the_exact_shapes() {
+        use super::{parse_defaults_message as p, DefaultsOutcome as O};
+        assert_eq!(p("{\"type\":\"codesbx-defaults\",\"applied\":true}"), Some(O::Applied));
+        assert_eq!(
+            p("{\"type\":\"codesbx-defaults\",\"applied\":false,\"reason\":\"timeout\"}"),
+            Some(O::NotApplied("timeout"))
+        );
+        assert_eq!(
+            p("{\"type\":\"codesbx-defaults\",\"applied\":false,\"reason\":\"parse\"}"),
+            Some(O::NotApplied("parse"))
+        );
+        for bad in [
+            "",
+            "{\"type\":\"codesbx-defaults\"}",
+            "{\"type\":\"codesbx-defaults\",\"applied\":true,\"x\":1}",
+            "{\"type\":\"codesbx-defaults\",\"applied\":false}",
+            "{\"type\":\"codesbx-defaults\",\"applied\":false,\"reason\":\"<script>\"}",
+            "{\"applied\":true,\"type\":\"codesbx-defaults\"}",
+            "{\"type\":\"codesbx-defaults\",\"applied\":true} ",
+            "{\"type\":\"codesbx-defaults\",\"applied\":\"true\"}",
+        ] {
+            assert_eq!(p(bad), None, "{bad}");
+        }
+        assert!(super::is_defaults_candidate("{\"type\":\"codesbx-defaults\",\"x\":1}"));
+        assert!(!super::is_defaults_candidate("{\"type\":\"codesbx-theme\"}"));
+    }
+
+    #[test]
+    fn defaults_script_reports_and_has_a_timeout() {
+        let s = super::web_defaults_script("https://127.0.0.1:1/");
+        assert!(s.contains("codesbx-defaults") && s.contains("DOMContentLoaded") && s.contains("8000"));
+        assert!(!s.contains("__IDE_ORIGIN__") && !s.contains("__DEFAULTS__") && !s.contains("__TIMEOUT_MS__"));
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -1242,6 +1242,10 @@ unsafe fn on_web_message(_sender: usize, args: Ptr) {
         let a: &MsgArgsVtbl = vt(args);
         let source = take_string(args, a.get_source);
         let json = take_string(args, a.get_json);
+        if crate::seed::is_defaults_candidate(&json) {
+            handle_defaults(&source, &json);
+            return;
+        }
         if theme::is_theme_candidate(&json) {
             // colours only; judged on its own (source, shape, rate), never recorded as a page message
             handle_theme(&source, &json);
@@ -1297,6 +1301,22 @@ unsafe fn on_web_message(_sender: usize, args: Ptr) {
             return;
         }
         PostMessageW(HWND_MAIN.get(), WM_APP_PASTE, 0, 0);
+    }
+}
+
+/// The data-free report of the settings-defaults script (top IDE document only, exact shape): logged once in ide-net.log.
+unsafe fn handle_defaults(source: &str, json: &str) {
+    unsafe {
+        let ok_source = ctx(|c| clipboard::paste_request_source_ok(source, &c.ide_origin))
+            && clipboard::same_document(source, &top_document_url());
+        let outcome = crate::seed::parse_defaults_message(json);
+        match (ok_source, outcome) {
+            (true, Some(crate::seed::DefaultsOutcome::Applied)) => wlog("IDE defaults applied"),
+            (true, Some(crate::seed::DefaultsOutcome::NotApplied(why))) => {
+                wlog(&format!("IDE defaults NOT applied: {why}"));
+            }
+            _ => wlog(&format!("defaults message REJECTED (source host={})", log_host(source))),
+        }
     }
 }
 
@@ -1435,11 +1455,20 @@ unsafe fn set_background(rgb: theme::Rgb) {
         if !hwnd.is_null() {
             let brush = CreateSolidBrush(theme::colorref(rgb));
             if !brush.is_null() {
-                // GCLP_HBRBACKGROUND = -10
-                SetClassLongPtrW(hwnd, -10, brush as isize);
-                let old = BG_BRUSH.replace(brush);
-                if !old.is_null() {
-                    DeleteObject(old.cast());
+                // GCLP_HBRBACKGROUND = -10. A 0 result is a failure only when the last error is not 0
+                // (0 is also a valid previous value), so the error is cleared first.
+                windows_sys::Win32::Foundation::SetLastError(0);
+                let prev = SetClassLongPtrW(hwnd, -10, brush as isize);
+                let e = GetLastError();
+                if prev == 0 && e != 0 {
+                    // not installed: the old brush stays in use, the new one is ours to free
+                    DeleteObject(brush.cast());
+                    wlog(&format!("class background brush not changed (error {e})"));
+                } else {
+                    let old = BG_BRUSH.replace(brush);
+                    if !old.is_null() {
+                        DeleteObject(old.cast());
+                    }
                 }
             }
         }

@@ -31,6 +31,7 @@ pub fn log_files(dist_root: &Path) -> Vec<LogEntry> {
         e(data.join(format!("{SECURITY_LOG_FILE}.1")), "older part of security.log"),
         e(data.join(crate::open::NET_LOG_FILE), "IDE window, bridge and tunnel decisions (this launch)"),
         e(data.join(format!("{}.1", crate::open::NET_LOG_FILE)), "ide-net.log of the previous launch (or an older part)"),
+        e(data.join(format!("{}.2", crate::open::NET_LOG_FILE)), "ide-net.log of the launch before that"),
         e(crate::host::host_changes_log_path(dist_root), "changes to Windows that cleanup-host can undo"),
         e(data.join("boundary-audit.log"), "agent boundary hook events (also shown by `code-sbx audit`)"),
         e(dist_root.join("sandbox-data").join("boundary-audit.log"), "agent boundary hook events"),

@@ -157,6 +157,7 @@ fn check(name: &str, ok: bool, detail: impl Into<String>) -> CheckItem {
 fn post_checks(
     station: Option<&Station>,
     before: Option<&crate::desktop::Snapshot>,
+    baseline_absent: bool,
     letter: Option<char>,
     letters_before: &BTreeSet<char>,
     labels_before: &BTreeSet<char>,
@@ -184,6 +185,16 @@ fn post_checks(
                 format!("our ACE copies {ours:?}, code-sbx desktops {desks:?}"),
             ));
         }
+        _ if baseline_absent => {
+            // no station before the session: afterwards it is gone, or present without our ACE/desktop
+            let now = match Station::try_open_session() {
+                Ok(Some(st)) => Some((st.count_ours(), st.code_desktops())),
+                Ok(None) => None,
+                Err(e) => Some((Err(e.clone()), Err(e))),
+            };
+            let (ok, detail) = absent_baseline_ok(now);
+            v.push(check("teardown.station_clean", ok, detail));
+        }
         _ => v.push(check("teardown.h19_byte_identical", false, "no baseline snapshot of the station")),
     }
     let letters_now = drive::letters_in_use();
@@ -207,6 +218,18 @@ fn post_checks(
         },
     ));
     v
+}
+
+/// Post-condition when no station existed before the session: `None` = station gone (pass);
+/// `Some((ours, desktops))` = present, which passes only without our ACE copies and code-sbx desktops.
+fn absent_baseline_ok(now: Option<(Result<usize, String>, Result<usize, String>)>) -> (bool, String) {
+    match now {
+        None => (true, "no station before the session, none left afterwards".to_string()),
+        Some((ours, desks)) => {
+            let ok = matches!((&ours, &desks), (Ok(0), Ok(0)));
+            (ok, format!("no station before the session; now present, our ACE copies {ours:?}, code-sbx desktops {desks:?}"))
+        }
+    }
 }
 
 fn labels() -> BTreeSet<char> {
@@ -240,10 +263,18 @@ pub fn run_isolation_selftest(dist_root: &Path, accept_host_changes: bool) -> i3
 /// Run the isolation self-test against the real host and return the report (nothing printed).
 pub fn build_isolation_report(dist_root: &Path, accept_host_changes: bool) -> IsolationReport {
     let (remote_session, session_id) = session_kind();
-    let station = Station::open_session();
-    let station_name = match &station {
-        Ok(s) => s.name.clone(),
+    // a missing session station is a legal state (Windows destroys it with its last handle): no baseline then
+    let station_res = Station::try_open_session();
+    let baseline_absent = matches!(station_res, Ok(None));
+    let station_name = match &station_res {
+        Ok(Some(s)) => s.name.clone(),
+        Ok(None) => "not present at start (the launch creates it)".to_string(),
         Err(e) => format!("unavailable ({e})"),
+    };
+    let station = match station_res {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(String::new()),
+        Err(e) => Err(e),
     };
     // Repair leftovers of an earlier crash FIRST (the session's own recovery would do the same),
     // so the baseline below is the clean station, not the crashed state. Only when no session is
@@ -276,7 +307,14 @@ pub fn build_isolation_report(dist_root: &Path, accept_host_changes: bool) -> Is
         }
         Err(e) => start_error = Some(e),
     }
-    let post = post_checks(station.as_ref().ok(), before.as_ref(), letter, &letters_before, &labels_before);
+    let post = post_checks(
+        station.as_ref().ok(),
+        before.as_ref(),
+        baseline_absent,
+        letter,
+        &letters_before,
+        &labels_before,
+    );
     IsolationReport {
         windows_build: windows_build(),
         remote_session,
@@ -316,6 +354,15 @@ mod tests {
             teardown: undo.run(),
             post: vec![item("teardown.h19_byte_identical", true, "equal")],
         }
+    }
+
+    #[test]
+    fn absent_baseline_accepts_gone_or_clean_station_only() {
+        assert!(absent_baseline_ok(None).0);
+        assert!(absent_baseline_ok(Some((Ok(0), Ok(0)))).0);
+        assert!(!absent_baseline_ok(Some((Ok(1), Ok(0)))).0);
+        assert!(!absent_baseline_ok(Some((Ok(0), Ok(2)))).0);
+        assert!(!absent_baseline_ok(Some((Err("x".into()), Ok(0)))).0);
     }
 
     #[test]

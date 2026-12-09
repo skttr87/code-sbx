@@ -3,14 +3,14 @@
 //!
 //! Content: code-sbx version and commit, Windows build, the class of the install path (not the path), the
 //! host-free self-test items (and with `--isolation` the isolation self-test), and the ends of
-//! `security.log`, `ide-net.log` (+ `.1`) and `host-changes.log`. In diagnose mode the logs of the diagnose
+//! `security.log`, `ide-net.log` (+ `.1`, `.2`) and `host-changes.log`. In diagnose mode the logs of the diagnose
 //! folder are added. It never reads `mcp-shell.log`, sign-in or credential files, settings files or any
 //! file content other than those logs. Read-only except the report file; works with or without a running
 //! session (the log writers allow shared reading).
 //!
 //! The whole text goes through [`redact`] (a pure function): the user name, computer name, `DOMAIN\user`
 //! account, install, sandbox-home, workspace and AppContainer package paths are replaced by placeholders,
-//! and URLs in the logs are cut down to scheme, host and port.
+//! URLs in the logs are cut down to scheme, host and port and e-mail addresses are replaced; host names and\n//! IP addresses stay. Paths match with doubled (JSON-escaped), mixed and URL-encoded separators and as 8.3 short names.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -91,9 +91,22 @@ impl Identity {
         let root = crate::strip_verbatim_prefix(dist_root);
         let canon = fs::canonicalize(dist_root).map(|p| crate::strip_verbatim_prefix(&p)).unwrap_or_else(|_| root.clone());
         for r in [&root, &canon] {
-            id.add_path(&r.to_string_lossy(), "<install>");
-            id.add_path(&r.join("workspace").to_string_lossy(), "<workspace>");
-            id.add_path(&crate::env_block::sandbox_home_dir(r).to_string_lossy(), "<home>");
+            for (p, ph) in [
+                (r.clone(), "<install>"),
+                (r.join("workspace"), "<workspace>"),
+                (crate::env_block::sandbox_home_dir(r), "<home>"),
+            ] {
+                id.add_path(&p.to_string_lossy(), ph);
+                // the 8.3 short form (when the volume has one) names the same place
+                if let Some(short) = short_path(&p) {
+                    id.add_path(&short, ph);
+                }
+            }
+        }
+        if let Some(short) = short_path(Path::new(&profile)) {
+            if let Some(leaf) = short.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next() {
+                id.add_user(leaf);
+            }
         }
         let local = env("LOCALAPPDATA");
         if !local.is_empty() {
@@ -102,6 +115,21 @@ impl Identity {
         }
         id
     }
+}
+
+/// The 8.3 short form of an existing path (`GetShortPathNameW`); `None` when it has none or equals the input.
+pub fn short_path(p: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe { GetShortPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..n]);
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+    (!s.eq_ignore_ascii_case(&p.to_string_lossy())).then_some(s)
 }
 
 /// `(user name, domain)` of the process token.
@@ -127,16 +155,101 @@ struct Rule {
     slash: bool,
 }
 
-fn chars_match(a: char, b: char, slash: bool) -> bool {
-    a == b
-        || (slash && matches!(a, '/' | '\\') && matches!(b, '/' | '\\'))
-        || a.to_lowercase().eq(b.to_lowercase())
+fn chars_match(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+fn is_sep(c: char) -> bool {
+    matches!(c, '/' | '\\')
+}
+
+/// The two hex digits (upper case) of a `%XX` escape at `t[j..]`.
+fn pct_code(t: &[char], j: usize) -> Option<String> {
+    if t.get(j) != Some(&'%') {
+        return None;
+    }
+    let (h, l) = (t.get(j + 1)?, t.get(j + 2)?);
+    (h.is_ascii_hexdigit() && l.is_ascii_hexdigit()).then(|| format!("{h}{l}").to_ascii_uppercase())
+}
+
+/// Where a rule's needle ends when it matches at `t[i..]`. In a `slash` rule a separator in the needle matches
+/// one or more of `\`, `/`, `%5C`, `%2F` (so a JSON-escaped `\\`, a mix of both slashes and an URL-encoded
+/// path all match), and `:` also `%3A`.
+fn match_end(t: &[char], i: usize, r: &Rule) -> Option<usize> {
+    let mut j = i;
+    for &c in &r.needle {
+        if r.slash && is_sep(c) {
+            let start = j;
+            loop {
+                if j < t.len() && is_sep(t[j]) {
+                    j += 1;
+                } else if matches!(pct_code(t, j).as_deref(), Some("5C" | "2F")) {
+                    j += 3;
+                } else {
+                    break;
+                }
+            }
+            if j == start {
+                return None;
+            }
+        } else if r.slash && c == ':' && pct_code(t, j).as_deref() == Some("3A") {
+            j += 3;
+        } else if j < t.len() && chars_match(t[j], c) {
+            j += 1;
+        } else {
+            return None;
+        }
+    }
+    Some(j)
+}
+
+/// True when `t[i]` starts a word: the char before is no letter or digit, or it ends a `%XX` escape.
+fn word_start(t: &[char], i: usize) -> bool {
+    i == 0 || !t[i - 1].is_alphanumeric() || (i >= 3 && pct_code(t, i - 3).is_some())
+}
+
+/// Replaces every e-mail address (`local@domain.tld`) by `<email>`.
+pub fn redact_emails(text: &str) -> String {
+    let t: Vec<char> = text.chars().collect();
+    let local_ok = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
+    let dom_ok = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-');
+    let mut out: Vec<char> = Vec::with_capacity(t.len());
+    let mut i = 0;
+    while i < t.len() {
+        if t[i] == '@' {
+            let mut ls = out.len();
+            while ls > 0 && local_ok(out[ls - 1]) {
+                ls -= 1;
+            }
+            let mut e = i + 1;
+            while e < t.len() && dom_ok(t[e]) {
+                e += 1;
+            }
+            // trailing dots belong to the sentence
+            while e > i + 1 && t[e - 1] == '.' {
+                e -= 1;
+            }
+            let dom: String = t[i + 1..e].iter().collect();
+            let tld = dom.rsplit('.').next().unwrap_or("");
+            if ls < out.len() && dom.contains('.') && tld.len() >= 2 && tld.chars().all(char::is_alphabetic) && !dom.starts_with(['.', '-']) {
+                out.truncate(ls);
+                out.extend("<email>".chars());
+                i = e;
+                continue;
+            }
+        }
+        out.push(t[i]);
+        i += 1;
+    }
+    out.into_iter().collect()
 }
 
 /// Replaces every real value in `text` by its placeholder, in one pass over the text (a placeholder is never
-/// searched again). Case-insensitive; paths match with `/` or `\`; user and computer names only as whole
-/// words (`Ann` in `Anne` or `Joanne` stays).
+/// searched again). Case-insensitive; paths match with `/`, `\`, doubled or mixed separators (JSON-escaped
+/// paths) and `%5C`/`%2F`; user and computer names only as whole words (`Ann` in `Anne` or `Joanne` stays).
+/// E-mail addresses become `<email>`. Host names and IP addresses are NOT redacted.
 pub fn redact(text: &str, id: &Identity) -> String {
+    let text = &redact_emails(text);
     let mut rules: Vec<Rule> = Vec::new();
     let mut paths = id.paths.clone();
     paths.sort_by_key(|(p, _)| std::cmp::Reverse(p.chars().count()));
@@ -161,15 +274,12 @@ pub fn redact(text: &str, id: &Identity) -> String {
     let mut i = 0;
     'scan: while i < t.len() {
         for r in &rules {
-            let n = r.needle.len();
-            if i + n > t.len() || !(0..n).all(|k| chars_match(t[i + k], r.needle[k], r.slash)) {
-                continue;
-            }
-            if r.word && ((i > 0 && t[i - 1].is_alphanumeric()) || (i + n < t.len() && t[i + n].is_alphanumeric())) {
+            let Some(end) = match_end(&t, i, r) else { continue };
+            if r.word && (!word_start(&t, i) || (end < t.len() && t[end].is_alphanumeric())) {
                 continue;
             }
             out.push_str(r.with);
-            i += n;
+            i = end;
             continue 'scan;
         }
         out.push(t[i]);
@@ -177,7 +287,6 @@ pub fn redact(text: &str, id: &Identity) -> String {
     }
     out
 }
-
 /// Cuts every `scheme://host:port/path?query` in `text` down to `scheme://host:port` (user info, path, query
 /// and fragment dropped).
 pub fn reduce_urls(text: &str) -> String {
@@ -228,6 +337,7 @@ pub fn log_sources(dist_root: &Path) -> Vec<(&'static str, PathBuf, usize)> {
         ("security.log", data.join(crate::watcher::SECURITY_LOG_FILE), SECURITY_TAIL),
         ("ide-net.log", data.join(crate::open::NET_LOG_FILE), NET_TAIL),
         ("ide-net.log.1", data.join(format!("{}.1", crate::open::NET_LOG_FILE)), NET_OLD_TAIL),
+        ("ide-net.log.2", data.join(format!("{}.2", crate::open::NET_LOG_FILE)), NET_OLD_TAIL),
         ("host-changes.log", crate::host::host_changes_log_path(dist_root), HOST_CHANGES_TAIL),
     ]
 }
@@ -324,8 +434,9 @@ fn raw_report(dist_root: &Path, opts: &ReportOptions) -> String {
     s.push_str(
         "\n----\nPlaceholders: <user> your Windows user name, <pc> the computer name, <account> DOMAIN\\user,\n\
          <install> the code-sbx folder, <home> its sandbox home, <workspace> its workspace folder,\n\
-         <package> the AppContainer package folder. URLs are cut down to scheme, host and port.\n\
-         This file was made on your PC and sent nowhere. Read it before you attach it to a GitHub issue.\n\
+         <package> the AppContainer package folder, <email> an e-mail address. URLs are cut down to scheme, host and port.\n\
+         This file was made on your PC and sent nowhere. Read it before you attach it to a GitHub issue:\n\
+         host names and IP addresses (for example of a company network) are NOT removed.\n\
          It never holds mcp-shell.log, sign-in tokens, settings files or file contents.\n",
     );
     s
@@ -374,18 +485,42 @@ pub fn notepad_exe() -> PathBuf {
     crate::system32_dir().join("notepad.exe")
 }
 
-/// `<Windows>\explorer.exe` by full path (it lives next to System32, not in it).
-pub fn explorer_exe() -> PathBuf {
-    let s32 = crate::system32_dir();
-    s32.parent().unwrap_or(&s32).join("explorer.exe")
-}
-
 pub fn open_in_notepad(file: &Path) -> Result<(), String> {
     spawn_host(&notepad_exe(), file)
 }
 
-pub fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
-    spawn_host(&explorer_exe(), dir)
+/// Report files kept in `data\` (the newest by name).
+pub const REPORT_KEEP: usize = 5;
+
+/// `report-YYYYMMDD-HHMMSS.txt` (the name [`run_report_command`] writes).
+pub fn is_report_file_name(name: &str) -> bool {
+    name.strip_prefix("report-")
+        .and_then(|r| r.strip_suffix(".txt"))
+        .is_some_and(crate::diagnose::is_diagnose_folder_name)
+}
+
+/// Which report files to remove: all but the newest `keep` of the matching names (they sort by time). Other names never.
+pub fn select_report_removals(names: &[String], keep: usize) -> Vec<String> {
+    let mut ours: Vec<&String> = names.iter().filter(|n| is_report_file_name(n)).collect();
+    ours.sort_by(|a, b| b.cmp(a));
+    ours.into_iter().skip(keep).cloned().collect()
+}
+
+/// Removes old `data\report-*.txt` (name pattern only; a link or folder with such a name is left alone,
+/// and no link is followed). Returns how many were removed.
+pub fn prune_reports(data: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(data) else { return 0 };
+    let mut names = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let plain = fs::symlink_metadata(e.path()).is_ok_and(|m| {
+            m.is_file() && !m.file_type().is_symlink() && std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 == 0
+        });
+        if plain {
+            names.push(name);
+        }
+    }
+    select_report_removals(&names, REPORT_KEEP).into_iter().filter(|n| fs::remove_file(data.join(n)).is_ok()).count()
 }
 
 /// Arguments of `report`: `--isolation`, `--no-open` (tests), `--accept-host-changes`.
@@ -414,9 +549,15 @@ pub fn run_report_command(dist_root: &Path, args: &[String]) -> i32 {
     };
     let text = build_report(dist_root, &opts);
     let data = dist_root.join("data");
-    if let Err(e) = fs::create_dir_all(&data) {
-        eprintln!("code-sbx report: cannot create `{}`: {e}", data.display());
-        return 1;
+    // `data\` is made by the first launch (it gets its permissions there); the report never creates it
+    if !data.is_dir() {
+        println!("{text}");
+        eprintln!("code-sbx report: there is no `data` folder yet (nothing has been launched), so the report was printed here instead of written to a file.");
+        return 0;
+    }
+    let pruned = prune_reports(&data);
+    if pruned > 0 {
+        println!("code-sbx report: removed {pruned} old report file(s) (the newest {REPORT_KEEP} are kept)");
     }
     let file = data.join(format!("report-{}.txt", file_stamp(&local_stamp())));
     if let Err(e) = write_new(&file, &text) {
@@ -486,6 +627,55 @@ mod tests {
     }
 
     #[test]
+    fn json_escaped_mixed_and_url_encoded_paths_are_replaced() {
+        let i = id();
+        // JSON-escaped (doubled backslashes)
+        assert_eq!(redact(r#"{"p":"D:\\Dev\\code-sbx\\data\\x.log"}"#, &i), r#"{"p":"<install>\\data\\x.log"}"#);
+        assert_eq!(redact(r#"D:\\Dev\\code-sbx\\data\\sandbox-home\\a"#, &i), r#"<home>\\a"#);
+        // slash mixes, including a JSON-escaped forward slash
+        assert_eq!(redact(r"D:\Dev/code-sbx\workspace/p", &i), "<workspace>/p");
+        assert_eq!(redact(r"D:\/Dev/\code-sbx\x", &i), r"<install>\x");
+        // URL-encoded separators and colon, any case
+        assert_eq!(redact("file=D%3A%5CDev%5Ccode-sbx%5Cdata", &i), "file=<install>%5Cdata");
+        assert_eq!(redact("D:%2fdev%2FCODE-SBX%2Fworkspace%2Fp", &i), "<workspace>%2Fp");
+        assert_eq!(redact("path=C%3a%5cUsers%5cAnn%5cx", &i), "path=C%3a%5cUsers%5c<user>%5cx");
+        // a near miss stays
+        assert_eq!(redact(r"D:\\Dev\\code-sbxx", &i), r"<install>x");
+    }
+
+    #[test]
+    fn short_names_of_identity_paths_are_replaced() {
+        let mut i = id();
+        i.add_path(r"D:\Dev\CODE-S~1", "<install>");
+        i.add_path(r"D:\Dev\CODE-S~1\data\SANDBO~1", "<home>");
+        i.add_user("ANN~1");
+        assert_eq!(redact(r"d:\dev\code-s~1\data\sandbo~1\x", &i), r"<home>\x");
+        assert_eq!(redact(r"D:\\Dev\\CODE-S~1\\tools", &i), r"<install>\\tools");
+        assert_eq!(redact(r"C:\Users\ANN~1\f", &i), r"C:\Users\<user>\f");
+    }
+
+    #[test]
+    fn short_path_of_a_real_folder_is_a_plain_path_or_none() {
+        let s32 = crate::system32_dir();
+        if let Some(s) = short_path(&s32) {
+            assert!(!s.starts_with(r"\\?\") && s.len() >= 3);
+        }
+        assert_eq!(short_path(Path::new(r"Z:\definitely\not\there")), None);
+    }
+
+    #[test]
+    fn email_addresses_become_a_placeholder() {
+        let i = id();
+        assert_eq!(redact("mail jo.doe+x@Example.co.uk, next", &i), "mail <email>, next");
+        assert_eq!(redact("(a_b-c@host.org). end", &i), "(<email>). end");
+        assert_eq!(redact("ann@desk-7.corp", &i), "<email>");
+        // not addresses
+        assert_eq!(redact("@scope/pkg and node@24.22.3 and x@localhost and @ alone", &i), "@scope/pkg and node@24.22.3 and x@localhost and @ alone");
+        // host names and IP addresses stay
+        assert_eq!(redact("proxy 10.1.2.3:8080 build-srv.corp.example", &i), "proxy 10.1.2.3:8080 build-srv.corp.example");
+    }
+
+    #[test]
     fn a_placeholder_is_never_searched_again() {
         let mut i = Identity::default();
         i.add_user("user");
@@ -518,6 +708,47 @@ mod tests {
     }
 
     #[test]
+    fn old_report_files_are_selected_by_name_pattern_only() {
+        let names: Vec<String> = [
+            "report-20261201-100000.txt",
+            "report-20261202-100000.txt",
+            "report-20261203-100000.txt",
+            "report-20261204-100000.txt",
+            "report-20261205-100000.txt",
+            "report-20261206-100000.txt",
+            "report-20261207-100000.txt",
+            "report-final.txt",
+            "report-20261201-100000.txt.bak",
+            "security.log",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(select_report_removals(&names, 5), ["report-20261202-100000.txt", "report-20261201-100000.txt"]);
+        assert!(select_report_removals(&names[..3], 5).is_empty());
+    }
+
+    #[test]
+    fn prune_reports_never_follows_links_or_touches_other_names() {
+        let dir = crate::env_host_tests::project_tmp(&format!("reportprune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _g = crate::env_host_tests::TmpGuard(dir.clone());
+        fs::create_dir_all(&dir).unwrap();
+        for d in 1..=8 {
+            fs::write(dir.join(format!("report-2026120{d}-100000.txt")), "x").unwrap();
+        }
+        fs::write(dir.join("security.log"), "x").unwrap();
+        fs::write(dir.join("report-notes.txt"), "x").unwrap();
+        // a folder with a matching name is skipped
+        fs::create_dir(dir.join("report-20261100-100000.txt")).unwrap();
+        assert_eq!(prune_reports(&dir), 3);
+        assert!(dir.join("security.log").exists() && dir.join("report-notes.txt").exists());
+        assert!(dir.join("report-20261100-100000.txt").is_dir());
+        assert!(!dir.join("report-20261201-100000.txt").exists() && dir.join("report-20261208-100000.txt").exists());
+        assert_eq!(prune_reports(&dir.join("missing")), 0);
+    }
+
+    #[test]
     fn the_file_stamp_is_a_file_name() {
         assert_eq!(file_stamp("2026-12-09 20:23:53.347 +07:00"), "20261209-202353");
     }
@@ -526,7 +757,7 @@ mod tests {
     fn mcp_shell_log_is_never_a_source() {
         let src = log_sources(Path::new(r"D:\x"));
         let names: Vec<&str> = src.iter().map(|s| s.0).collect();
-        assert_eq!(names, ["security.log", "ide-net.log", "ide-net.log.1", "host-changes.log"]);
+        assert_eq!(names, ["security.log", "ide-net.log", "ide-net.log.1", "ide-net.log.2", "host-changes.log"]);
         for (_, p, _) in &src {
             let s = p.to_string_lossy().to_lowercase();
             assert!(!s.contains("mcp-shell") && !s.contains("sandbox-home") && !s.contains("token"), "{s}");
@@ -587,10 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn host_programs_are_started_by_full_path() {
+    fn notepad_is_started_by_full_path() {
         assert!(notepad_exe().is_absolute() && notepad_exe().ends_with("notepad.exe"));
-        let e = explorer_exe();
-        assert!(e.is_absolute() && e.ends_with("explorer.exe"));
-        assert_ne!(e.parent(), notepad_exe().parent());
     }
 }

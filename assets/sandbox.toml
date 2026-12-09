@@ -45,11 +45,11 @@ title_bar = "auto"
 # Memory: a size in MB (8192) or a percentage of this PC's memory in quotes ("50%"); 0 = off. Processes: a number;
 # 0 = off. An invalid value gives a warning and the default.
 # A warning (a banner in the window and a line in data\security.log, at most every 10 minutes) when the sandbox
-# uses this much memory; nothing is stopped. Default: "20%", at least 2560 MB.
-# memory_warn = "20%"
-# The hard limit: a program inside that asks for more memory gets an out-of-memory error. Default: "50%", at
+# uses this much memory; nothing is stopped. Default: "50%", at least 2560 MB.
+# memory_warn = "50%"
+# The hard limit: a program inside that asks for more memory gets an out-of-memory error. Default: "75%", at
 # least 4096 MB.
-# memory_max = "50%"
+# memory_max = "75%"
 # A warning when this many processes run inside at once. Default: 150
 # processes_warn = 150
 # The hard limit: a new program inside cannot start while this many run. Default: 500

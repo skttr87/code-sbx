@@ -64,6 +64,7 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 
 - Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and links or junctions that point outside `workspace\`, are refused.
 - For an existing project, **copy** it (or `git clone` it) into `workspace\<name>`, then run `.\code-sbx.exe open <name>`.
+- To take results out, `git push` from inside and make a fresh clone on the host, or copy only the files you need. Do not use the folder itself outside code-sbx (see [SECURITY.md](SECURITY.md)).
 - Do not move a project there with cut and paste on the same drive: a moved folder keeps its old permissions, and the sandbox may not be able to use it.
 - The project appears as drive `X:` (or the next free letter). You also see that drive in Explorer during the session.
 - Everything inside can read, change and delete the project. Use Git and backups.
@@ -106,14 +107,14 @@ All paths are inside the code-sbx folder:
 - `branding\`: icon and brand files.
 - `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
 
-Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions, the previous launch is kept as ide-net.log.1), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed. Diagnose runs write their extra logs and report into `data\diagnose\<time>\` (the newest 3 are kept, none older than 7 days) and `report` writes `data\report-<time>.txt`.
+Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions; the two previous launches are kept as ide-net.log.1 and .2), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed. Diagnose runs write their extra logs and report into `data\diagnose\<time>\` (the newest 3 are kept, none older than 7 days) and `report` writes `data\report-<time>.txt` (the newest 5 are kept). The raw logs in a diagnose folder are not redacted; only its `report.txt` is.
 
 ## Reporting a bug
 
 1. Double-click `diagnose.bat` (or run `.\code-sbx.exe diagnose`). It starts code-sbx as usual, with extra logging. The window title says "diagnose mode".
 2. Do what went wrong, then close the window.
-3. code-sbx opens a report in Notepad (and its folder in Explorer). Read it. Your user name, computer name, the code-sbx folder path and similar are replaced by placeholders such as `<user>`, `<pc>` and `<install>`, but you decide what leaves your PC.
-4. Attach the report file to a new GitHub issue (the bug report template asks for it). Nothing is uploaded automatically.
+3. code-sbx opens `report.txt` in Notepad. Read it. Your user name, computer name, the code-sbx folder path, e-mail addresses and similar are replaced by placeholders such as `<user>`, `<pc>`, `<install>` and `<email>`, but host names and IP addresses (for example of a company network) stay in the report, so read it before you attach it. You decide what leaves your PC.
+4. Attach only `report.txt` to a new GitHub issue (the bug report template asks for it); the other files in the diagnose folder are raw logs and are not redacted. Nothing is uploaded automatically.
 
 If the problem is that code-sbx does not start, run `.\code-sbx.exe report` instead; with `--isolation` it also runs the isolation self-test.
 
@@ -129,6 +130,7 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 
 code-sbx is a best-effort sandbox. These limits are known today (details in [SECURITY.md](SECURITY.md)):
 
+- The fallback that creates the session's window station when Windows has removed it is new and has not yet been seen on a real PC. If code-sbx refuses to start with a window-station message, run `diagnose.bat` or `.\code-sbx.exe report` and report it.
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
@@ -141,6 +143,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - Git over SSH does not work (use HTTPS); `git clone file:///X:/...` fails (use a plain path).
 - Git and some other tools show the host path of the workspace instead of `X:\`.
 - There is no isolation between projects: every project in `workspace\` is readable and writable by any program or agent inside, and `X:\` is the whole workspace. Keep anything an agent must not touch outside `workspace\`.
+- Files written in the sandbox are untrusted outside it (git hooks and config, `.vscode\`, build scripts can run code with your rights on the host). Work on these projects only inside code-sbx; see [SECURITY.md](SECURITY.md).
 - `tasklist` does not work inside (it fails, and in a terminal it may hang until Ctrl+C); use `Get-Process` in PowerShell.
 - Explorer may show the code-sbx drive (`X:`) with the label of the host volume (for example `Data`): Windows uses the host volume label for such drives, and our label shows only when that volume has none. Cosmetic.
 - Windows Credential Manager cannot be used inside; tools must store sign-ins in files.
