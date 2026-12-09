@@ -35,6 +35,8 @@ const LOG_KEEP: usize = 2000;
 pub struct NetLog {
     file: Mutex<LogFile>,
     recent: Mutex<VecDeque<String>>,
+    /// diagnose mode: every line is also written to this log (a copy in the diagnose folder)
+    tee: Mutex<Option<Arc<NetLog>>>,
 }
 
 /// Default size cap of a log file (tests and small logs): above it the file is rolled once to `<name>.1`.
@@ -159,7 +161,14 @@ impl NetLog {
             LogFile { path: Some(p.to_path_buf()), file: f, size, cap }
         });
         let file = file.unwrap_or(LogFile { path: None, file: None, size: 0, cap });
-        Arc::new(Self { file: Mutex::new(file), recent: Mutex::new(VecDeque::new()) })
+        Arc::new(Self { file: Mutex::new(file), recent: Mutex::new(VecDeque::new()), tee: Mutex::new(None) })
+    }
+
+    /// From now on every line is also written to `other` (diagnose mode; `other` must not tee back).
+    pub fn set_tee(&self, other: Option<Arc<NetLog>>) {
+        if let Ok(mut t) = self.tee.lock() {
+            *t = other;
+        }
     }
 
     pub fn log(&self, line: &str) {
@@ -171,7 +180,11 @@ impl NetLog {
             if r.len() >= LOG_KEEP {
                 r.pop_front();
             }
-            r.push_back(clean);
+            r.push_back(clean.clone());
+        }
+        let tee = self.tee.lock().ok().and_then(|t| t.clone());
+        if let Some(t) = tee {
+            t.log(&clean);
         }
     }
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/skttr87/code-sbx/security/advisories/new
+    about: Report a suspected vulnerability privately here, not in a public issue. See SECURITY.md.

@@ -232,6 +232,13 @@ fn command_item(session: &Session) -> CheckItem {
 
 /// Run the isolation self-test against the real host and print the report.
 pub fn run_isolation_selftest(dist_root: &Path, accept_host_changes: bool) -> i32 {
+    let report = build_isolation_report(dist_root, accept_host_changes);
+    print!("{}", report.render());
+    i32::from(!report.passed())
+}
+
+/// Run the isolation self-test against the real host and return the report (nothing printed).
+pub fn build_isolation_report(dist_root: &Path, accept_host_changes: bool) -> IsolationReport {
     let (remote_session, session_id) = session_kind();
     let station = Station::open_session();
     let station_name = match &station {
@@ -270,7 +277,7 @@ pub fn run_isolation_selftest(dist_root: &Path, accept_host_changes: bool) -> i3
         Err(e) => start_error = Some(e),
     }
     let post = post_checks(station.as_ref().ok(), before.as_ref(), letter, &letters_before, &labels_before);
-    let report = IsolationReport {
+    IsolationReport {
         windows_build: windows_build(),
         remote_session,
         session_id,
@@ -279,9 +286,7 @@ pub fn run_isolation_selftest(dist_root: &Path, accept_host_changes: bool) -> i3
         start_error,
         teardown,
         post,
-    };
-    print!("{}", report.render());
-    i32::from(!report.passed())
+    }
 }
 
 #[cfg(test)]

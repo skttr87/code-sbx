@@ -116,6 +116,45 @@ pub fn check_install_location(dist_root: &Path) -> Result<Vec<String>, String> {
     }
 }
 
+/// The class of an install path for a bug report, without the path itself: length class, OneDrive, drive
+/// type (`GetDriveTypeW` value), spaces and non-ASCII characters. Pure.
+pub fn describe_location(path: &str, drive_type: u32, onedrive_dirs: &[String]) -> Vec<String> {
+    let shown = plain(path);
+    let lc = shown.to_lowercase();
+    let len = shown.chars().count();
+    let drive = match drive_type {
+        3 => "local fixed disk",
+        2 => "removable drive",
+        4 => "network drive",
+        5 => "CD/DVD drive",
+        6 => "RAM disk",
+        _ => "unknown drive type",
+    };
+    let yn = |b: bool| if b { "yes" } else { "no" };
+    vec![
+        format!("path length: {} ({} characters; warning above {LONG_PATH_WARN_CHARS})", if len > LONG_PATH_WARN_CHARS { "long" } else { "short" }, len),
+        format!("inside a OneDrive folder: {}", yn(onedrive_dirs.iter().any(|d| is_inside(&lc, d)))),
+        format!("drive: {drive}{}", if shown.starts_with(r"\\") { " (UNC path)" } else { "" }),
+        format!("path has spaces: {}", yn(shown.contains(' '))),
+        format!("path has non-ASCII characters: {}", yn(!shown.is_ascii())),
+    ]
+}
+
+/// [`describe_location`] for the real install folder.
+pub fn location_class(dist_root: &Path) -> Vec<String> {
+    let canon = std::fs::canonicalize(dist_root).unwrap_or_else(|_| dist_root.to_path_buf());
+    let canon = canon.to_string_lossy().to_string();
+    let p = plain(&canon);
+    let b = p.as_bytes();
+    let drive_type = if b.len() >= 2 && b[1] == b':' {
+        let root = to_wide(&format!("{}:\\", b[0] as char));
+        unsafe { GetDriveTypeW(root.as_ptr()) }
+    } else {
+        0
+    };
+    describe_location(&canon, drive_type, &env_dirs(&["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]))
+}
+
 /// Check and print the warnings to stderr; `Err` refuses the start.
 pub fn enforce_install_location(dist_root: &Path) -> Result<(), String> {
     for w in check_install_location(dist_root)? {
@@ -133,6 +172,18 @@ mod tests {
     }
     fn od() -> Vec<String> {
         vec![r"C:\Users\Ann\OneDrive".into()]
+    }
+
+    #[test]
+    fn the_location_class_names_no_path() {
+        let v = describe_location(r"\\?\D:\code-sbx", 3, &od()).join("\n");
+        assert!(v.contains("short") && v.contains("OneDrive folder: no") && v.contains("local fixed disk"), "{v}");
+        assert!(!v.contains("code-sbx") && !v.contains("D:"), "{v}");
+        let v = describe_location(r"C:\Users\Ann\OneDrive\Mein Ordner\ü", 4, &od()).join("\n");
+        assert!(v.contains("OneDrive folder: yes") && v.contains("network drive") && v.contains("spaces: yes") && v.contains("non-ASCII characters: yes"), "{v}");
+        assert!(!v.contains("Ann"), "{v}");
+        let long = format!(r"D:\{}", "a".repeat(130));
+        assert!(describe_location(&long, 3, &[]).join("\n").contains("long"));
     }
 
     #[test]

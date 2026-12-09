@@ -46,7 +46,7 @@ fn print_help() {
     println!("Windows sandbox launcher: VSCodium IDE inside an AppContainer sandbox, shown in its own window.");
     println!();
     println!("Usage:");
-    println!("  code-sbx.exe [open [folder]] [--accept-host-changes]");
+    println!("  code-sbx.exe [open|diagnose [folder]] [--accept-host-changes]");
     println!("  code-sbx.exe <COMMAND> [OPTIONS]");
     println!();
     println!("Commands:");
@@ -84,6 +84,15 @@ fn print_help() {
     println!("  log [--all]             Show where the logs are, their sizes, what they hold and never");
     println!("                          hold, and the last 40 lines of data\\security.log (--all: the");
     println!("                          whole file). Read-only; works with or without a session.");
+    println!("  diagnose [folder]       The same as open, with extra logging into data\\diagnose\\<time>\\ (the");
+    println!("                          window title says \"diagnose mode\"; the sandbox is unchanged). When the");
+    println!("                          window closes it writes a redacted report there, opens it in Notepad");
+    println!("                          and the folder in Explorer. Nothing is sent anywhere.");
+    println!("  report [--isolation] [--no-open]");
+    println!("                          Write a redacted report (version, Windows build, install-path class,");
+    println!("                          self-test, ends of the logs) to data\\report-<time>.txt and open it in");
+    println!("                          Notepad. --isolation also runs the isolation self-test (only when");
+    println!("                          no session runs). Read it, then attach it to a GitHub issue.");
     println!("  about                   Show version, licence, and disclaimer information");
     println!("  audit [--clear]         Print or clear boundary audit log events");
     println!("  check-boundary          PreToolUse / BeforeTool boundary hook (reads stdin JSON)");
@@ -153,6 +162,9 @@ fn main() {
         Some("log") => {
             let all = args.iter().any(|a| a == "--all");
             std::process::exit(code_sbx::logs::run_log_command(&dist_root, all));
+        }
+        Some("report") => {
+            std::process::exit(code_sbx::report::run_report_command(&dist_root, &args[2..]));
         }
         Some("setup") => {
             let cache_dir = flag_value(&args, "--cache-dir").map(PathBuf::from);

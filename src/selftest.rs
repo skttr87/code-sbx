@@ -549,6 +549,23 @@ fn check_letter_choice_order() -> Result<String, String> {
     Ok("last used, then preferred, then Z: downwards; A:/B:/C: never chosen".to_string())
 }
 
+/// The host-free items that change and create nothing (for `code-sbx report`), one line each.
+pub fn host_free_summary() -> Vec<String> {
+    let items: [(&str, Result<String, String>); 4] = [
+        ("Job UI limits constant (0xFB)", check_ui_limits_constant()),
+        ("Raw hard-error mode constant (0x8002)", check_error_mode_constant()),
+        ("Sandbox environment has no C:\\Users path", check_env_has_no_users_path()),
+        ("Drive letter choice order", check_letter_choice_order()),
+    ];
+    items
+        .into_iter()
+        .map(|(n, r)| match r {
+            Ok(d) => format!("[PASS] {n}: {d}"),
+            Err(d) => format!("[FAIL] {n}: {d}"),
+        })
+        .collect()
+}
+
 /// Run `code-sbx.exe self-test [--host]`. Default mode changes nothing on the host. The launch
 /// self-test and the isolation report live in `self-test --isolation` (see `isolation.rs`).
 pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {

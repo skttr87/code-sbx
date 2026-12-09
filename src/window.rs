@@ -356,10 +356,17 @@ pub struct WindowOptions {
     pub frame_probe: Option<String>,
     /// `[window] title_bar` of `sandbox.toml`
     pub title_bar: TitleBarMode,
+    /// diagnose mode: the window title says so (nothing else changes)
+    pub diagnose: bool,
     /// letter of the workspace drive (the IDE page URL names its paths with it)
     pub folder_letter: char,
     /// called (window thread) when the folder the IDE page has open changes; it only stores it
     pub on_folder: Option<Arc<dyn Fn(&Target) + Send + Sync>>,
+}
+
+/// The window title; diagnose mode adds a suffix so the user can see it.
+pub fn window_title(base: &str, diagnose: bool) -> String {
+    if diagnose { format!("{base} (diagnose mode)") } else { base.to_string() }
 }
 
 /// First page of the IDE: `?folder=/<letter>:/` (the drive root) or the restored `target`.
@@ -422,6 +429,7 @@ pub fn ide_window_options_for(
         probe_script: None,
         frame_probe: None,
         title_bar: TitleBarMode::Auto,
+        diagnose: false,
         folder_letter: letter,
         on_folder: None,
     }
@@ -741,6 +749,7 @@ struct Ctx {
     probe: Option<String>,
     frame_probe: Option<String>,
     title_bar: TitleBarMode,
+    diagnose: bool,
     /// rate limit and coalescing of theme messages
     theme_gate: ThemeGate,
     folder_letter: char,
@@ -2081,7 +2090,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 {
                     *TITLE_BEFORE_SWITCH.lock().unwrap() = Some(window_text(hwnd));
                 }
-                SetWindowTextW(hwnd, to_wide(WINDOW_TITLE).as_ptr());
+                SetWindowTextW(hwnd, to_wide(&window_title(WINDOW_TITLE, ctx(|c| c.diagnose))).as_ptr());
                 return 0;
             }
             // F3: sample the right mouse button every ~15 ms so a quick right click is seen
@@ -2212,6 +2221,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
                 probe: opts.probe_script.clone(),
                 frame_probe: opts.frame_probe.clone(),
                 title_bar: opts.title_bar,
+                diagnose: opts.diagnose,
                 theme_gate: ThemeGate::default(),
                 folder_letter: opts.folder_letter,
                 on_folder: opts.on_folder.clone(),
@@ -2238,7 +2248,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            to_wide(TITLE_INITIAL).as_ptr(),
+            to_wide(&window_title(TITLE_INITIAL, opts.diagnose)).as_ptr(),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -2343,6 +2353,13 @@ mod host_tests {
         assert_eq!(release_stamp(true, false, false, Some(t0), t1), Some(t1), "seen going up");
         assert_eq!(release_stamp(false, false, true, Some(t0), t1), Some(t0), "short click between samples");
         assert_eq!(release_stamp(false, false, true, None, t1), Some(t1), "first sample");
+    }
+
+    #[test]
+    fn diagnose_mode_only_adds_a_title_suffix() {
+        assert_eq!(window_title(WINDOW_TITLE, false), "code-sbx");
+        assert_eq!(window_title(TITLE_INITIAL, true), "code-sbx by Ihsan (diagnose mode)");
+        assert_eq!(window_title(WINDOW_TITLE, true), "code-sbx (diagnose mode)");
     }
 
     #[test]

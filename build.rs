@@ -39,7 +39,35 @@ fn main() {
         println!("cargo:rustc-link-arg-bin={bin_name}={}", rsrc_o.display());
     }
 
+    println!("cargo:rustc-env=CODE_SBX_COMMIT={}", commit_id(&manifest_dir));
+    println!("cargo:rerun-if-changed={}", manifest_dir.join(".git").join("HEAD").display());
+
     link_bin_with_lld(&out_dir);
+}
+
+/// Short commit id for `code-sbx report`: `GITHUB_SHA` (CI), else read from `.git\HEAD` (no git program
+/// needed), else `unknown`.
+fn commit_id(manifest_dir: &std::path::Path) -> String {
+    let short = |s: &str| s.trim().chars().take(12).collect::<String>();
+    if let Ok(sha) = env::var("GITHUB_SHA") {
+        if sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return short(&sha);
+        }
+    }
+    let git = manifest_dir.join(".git");
+    let Ok(head) = std::fs::read_to_string(git.join("HEAD")) else { return "unknown".into() };
+    let head = head.trim();
+    let Some(r) = head.strip_prefix("ref: ") else {
+        return if head.len() >= 7 { short(head) } else { "unknown".into() };
+    };
+    if let Ok(id) = std::fs::read_to_string(git.join(r)) {
+        return short(&id);
+    }
+    std::fs::read_to_string(git.join("packed-refs"))
+        .ok()
+        .and_then(|p| p.lines().find_map(|l| l.strip_suffix(r).map(|id| short(id))))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// H4 (DLL planting): code-sbx.exe carries a PE load-config directory whose DependentLoadFlags say

@@ -77,6 +77,8 @@ An invalid value gives a warning and the default. The settings, warnings and a u
 
 ## 4. Logs
 
+`code-sbx.exe diagnose` (or `diagnose.bat`) writes extra logs to `data\diagnose\<time>\`: launch step timings, process start and exit (image name and exit code, no command line), copies of the `security.log` and `ide-net.log` lines, and a redacted `report.txt`. `code-sbx.exe report` writes the same kind of redacted report to `data\report-<time>.txt`. The reports never include `mcp-shell.log`, sign-in files or settings files. Nothing is uploaded.
+
 `code-sbx.exe log` shows where the logs are, their sizes, what they hold and never hold, and the last 40 lines of `data\security.log` (`--all`: the whole file). It only reads.
 
 | File | Holds |
@@ -103,4 +105,6 @@ The logs never hold file contents, command output, passwords, sign-in tokens, co
 
 ## 6. Reporting a vulnerability
 
-Until the public release, report suspected vulnerabilities directly and privately to Ihsan, not in a shared chat. A public reporting channel will be added before the public release. Include the steps to reproduce, the Windows build (`winver`), and the output of `code-sbx.exe self-test --isolation` if it applies. Please leave out personal data such as user names and paths from your PC, or replace them with placeholders.
+For a bug that is not a security problem, run `diagnose.bat` (or `code-sbx.exe report`), read the redacted report it writes, and attach it to a GitHub issue. Do not put a suspected vulnerability in a public issue; use the private channel below.
+
+Until the public release, report suspected vulnerabilities directly and privately to Ihsan, not in a shared chat. Once the repository is public, use GitHub private vulnerability reporting (the Security tab of the repository). Include the steps to reproduce, the Windows build (`winver`), and the output of `code-sbx.exe self-test --isolation` if it applies. Please leave out personal data such as user names and paths from your PC, or replace them with placeholders.

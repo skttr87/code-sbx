@@ -23,8 +23,8 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectNotificationLimitInformation,
 };
 use windows_sys::Win32::System::SystemServices::{
-    JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, JOB_OBJECT_MSG_NEW_PROCESS,
-    JOB_OBJECT_MSG_NOTIFICATION_LIMIT,
+    JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, JOB_OBJECT_MSG_EXIT_PROCESS,
+    JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, JOB_OBJECT_MSG_NEW_PROCESS, JOB_OBJECT_MSG_NOTIFICATION_LIMIT,
 };
 use windows_sys::Win32::System::Threading::{
     PROCESS_SET_INFORMATION, ResumeThread, TerminateProcess,
@@ -104,6 +104,64 @@ pub fn format_usage_line(stamp: &str, when: &str, u: &JobUsage) -> String {
 struct UsageLog {
     log: Arc<crate::netutil::NetLog>,
     next: Instant,
+    every: Duration,
+}
+
+/// Diagnose mode: process start and exit lines with the image name (file name only) and the exit code.
+/// Never a command line or a path.
+struct ProcLog {
+    log: Arc<crate::netutil::NetLog>,
+    images: std::collections::HashMap<u32, String>,
+}
+
+/// Most images remembered at once (a process that never reports its exit does not grow the map).
+const PROC_IMAGES_MAX: usize = 4096;
+
+/// `<stamp> process start: node.exe (pid 123)` / `<stamp> process exit: node.exe (pid 123) exit code 0`
+/// (`code` None: not readable any more).
+pub fn format_process_line(stamp: &str, event: &str, pid: u32, image: &str, code: Option<u32>) -> String {
+    match (event, code) {
+        ("start", _) => format!("{stamp} process start: {image} (pid {pid})"),
+        (_, Some(c)) => format!("{stamp} process {event}: {image} (pid {pid}) exit code {c} (0x{c:08X})"),
+        (_, None) => format!("{stamp} process {event}: {image} (pid {pid}) exit code unknown"),
+    }
+}
+
+/// File name of the image of process `pid` (no folders), if it can be opened.
+fn image_name_of(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let h = OwnedHandle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(h.as_raw(), 0, buf.as_mut_ptr(), &raw mut n) } == 0 {
+        return None;
+    }
+    let full = String::from_utf16_lossy(&buf[..n as usize]);
+    full.rsplit('\\').next().map(str::to_string)
+}
+
+fn exit_code_of(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+    let h = OwnedHandle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
+    let mut code = 0u32;
+    // 259 = STILL_ACTIVE
+    (unsafe { GetExitCodeProcess(h.as_raw(), &raw mut code) } != 0 && code != 259).then_some(code)
+}
+
+fn log_process_event(shared: &PortShared, event: &str, pid: u32) {
+    let mut g = shared.procs.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = g.as_mut() else { return };
+    let image = if event == "start" {
+        let name = image_name_of(pid).unwrap_or_else(|| "?".to_string());
+        if p.images.len() < PROC_IMAGES_MAX {
+            p.images.insert(pid, name.clone());
+        }
+        name
+    } else {
+        p.images.remove(&pid).or_else(|| image_name_of(pid)).unwrap_or_else(|| "?".to_string())
+    };
+    let code = (event != "start").then(|| exit_code_of(pid)).flatten();
+    p.log.log(&format_process_line(&crate::netutil::local_stamp(), event, pid, &image, code));
 }
 
 // ------------------------------------------------------------------ resource limits (M011 Step 2b, audit M4)
@@ -392,6 +450,7 @@ struct PortShared {
     peak_active: std::sync::atomic::AtomicU32,
     usage: Mutex<Option<UsageLog>>,
     limit: Mutex<LimitState>,
+    procs: Mutex<Option<ProcLog>>,
 }
 
 /// Pass `ev` to the limit sink unless its kind was reported within the rate window (then it is counted).
@@ -576,8 +635,8 @@ fn port_loop(port: usize, job: usize, shared: Arc<PortShared>) {
             let mut g = shared.usage.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(u) = g.as_mut() {
                 if Instant::now() >= u.next {
-                    u.next = Instant::now() + USAGE_LOG_INTERVAL;
-                    write_usage(job as HANDLE, &shared, &u.log, "5 min");
+                    u.next = Instant::now() + u.every;
+                    write_usage(job as HANDLE, &shared, &u.log, &format!("{} min", u.every.as_secs() / 60));
                 }
             }
             drop(g);
@@ -597,9 +656,13 @@ fn port_loop(port: usize, job: usize, shared: Arc<PortShared>) {
             g.push(res);
             shared.cv.notify_all();
             drop(g);
+            log_process_event(&shared, "start", ov as usize as u32);
             // records the peak-active count; the soft process warning uses the same reading
             let active = query_usage(job as HANDLE, &shared).ok().map(|u| u.active);
             on_limit_message(job as HANDLE, &shared, bytes, 0, active);
+        } else if key == JOB_KEY && (bytes == JOB_OBJECT_MSG_EXIT_PROCESS || bytes == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS) {
+            let event = if bytes == JOB_OBJECT_MSG_EXIT_PROCESS { "exit" } else { "abnormal exit" };
+            log_process_event(&shared, event, ov as usize as u32);
         } else if key == JOB_KEY {
             on_limit_message(job as HANDLE, &shared, bytes, ov as usize, None);
         }
@@ -666,6 +729,7 @@ impl SandboxJob {
             peak_active: std::sync::atomic::AtomicU32::new(0),
             usage: Mutex::new(None),
             limit: Mutex::new(LimitState::default()),
+            procs: Mutex::new(None),
         });
         let (port_val, job_val, sh) = (port.as_raw() as usize, handle.as_raw() as usize, Arc::clone(&shared));
         let thread = std::thread::Builder::new()
@@ -686,9 +750,21 @@ impl SandboxJob {
 
     /// From now on the port thread writes a usage line to `log` every [`USAGE_LOG_INTERVAL`].
     pub fn start_usage_log(&self, log: Arc<crate::netutil::NetLog>) {
+        self.start_usage_log_every(log, USAGE_LOG_INTERVAL);
+    }
+
+    /// [`Self::start_usage_log`] with another interval (diagnose mode: one minute).
+    pub fn start_usage_log_every(&self, log: Arc<crate::netutil::NetLog>, every: Duration) {
         *self.shared.usage.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(UsageLog { log, next: Instant::now() + USAGE_LOG_INTERVAL });
+            Some(UsageLog { log, next: Instant::now() + every, every });
         unsafe { PostQueuedCompletionStatus(self.port.as_raw(), 0, WAKE_KEY, null()) };
+    }
+
+    /// Diagnose mode: from now on the port thread logs the start and exit of every process of the job
+    /// (image file name, pid, exit code; never a command line).
+    pub fn start_process_log(&self, log: Arc<crate::netutil::NetLog>) {
+        *self.shared.procs.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ProcLog { log, images: std::collections::HashMap::new() });
     }
 
     /// Writes the session-end usage line and stops the periodic lines (no-op without a usage log).
@@ -1010,6 +1086,17 @@ mod sandbox_job_tests {
         assert_eq!(result_since(&later, 2, 100).map(|r| r.status), Some(5));
         // a start index beyond the list is safe
         assert!(result_since(&stored, 9, 100).is_none());
+    }
+
+    #[test]
+    fn process_lines_hold_image_pid_and_exit_code_only() {
+        let s = "2026-12-09 10:00:00.000 +07:00";
+        assert_eq!(format_process_line(s, "start", 12, "node.exe", None), format!("{s} process start: node.exe (pid 12)"));
+        assert_eq!(
+            format_process_line(s, "exit", 12, "node.exe", Some(1)),
+            format!("{s} process exit: node.exe (pid 12) exit code 1 (0x00000001)")
+        );
+        assert!(format_process_line(s, "abnormal exit", 3, "x.exe", None).ends_with("exit code unknown"));
     }
 
     #[test]

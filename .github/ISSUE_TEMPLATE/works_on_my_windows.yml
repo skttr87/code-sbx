@@ -1,0 +1,62 @@
+name: Works / does not work on my Windows
+description: Tell us how code-sbx behaves on your PC
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This helps to find out which Windows setups work. Please attach the report from `code-sbx.exe report --isolation` (or `diagnose.bat`) and read it first.
+        Do not paste tokens or passwords. Do not attach `mcp-shell.log` or files from `data\sandbox-home\`.
+  - type: input
+    id: winver
+    attributes:
+      label: Windows version (winver)
+      description: "For example: Windows 11 24H2, build 26100.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: usertype
+    attributes:
+      label: Account type
+      options:
+        - Standard user
+        - Administrator
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: pathtype
+    attributes:
+      label: Where is code-sbx installed?
+      options:
+        - Short local path (for example D:\code-sbx)
+        - Long local path
+        - Path with spaces or non-ASCII characters
+        - OneDrive-synced folder
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: exitcode
+    attributes:
+      label: Exit code of `code-sbx.exe self-test --isolation`
+      description: 0 means every item passed.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `code-sbx.exe self-test --isolation`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report file
+      description: Drag the report file here (from `code-sbx.exe report --isolation` or `diagnose.bat`).
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else

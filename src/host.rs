@@ -114,6 +114,9 @@ mod detach_tests {
         // double-click: no arguments, or open
         assert!(should_detach(1, false, &s(&[])));
         assert!(should_detach(1, false, &s(&["open", "proj"])));
+        assert!(should_detach(1, false, &s(&["diagnose"])));
+        assert!(!should_detach(2, false, &s(&["diagnose"])));
+        assert!(!should_detach(1, true, &s(&["diagnose"])));
         assert!(should_detach(1, false, &s(&["--accept-host-changes"])));
         // terminal (shared console), no console at all, or already the detached instance
         assert!(!should_detach(2, false, &s(&[])));
@@ -121,7 +124,7 @@ mod detach_tests {
         assert!(!should_detach(0, false, &s(&[])));
         assert!(!should_detach(1, true, &s(&[])));
         // CLI commands are never detached
-        for c in ["setup", "shell", "log", "self-test", "cleanup-host", "logout", "about", "help", "--version"] {
+        for c in ["setup", "shell", "log", "self-test", "cleanup-host", "logout", "about", "help", "--version", "report"] {
             assert!(!should_detach(1, false, &s(&[c])), "{c}");
         }
     }

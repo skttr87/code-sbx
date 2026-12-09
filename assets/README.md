@@ -9,6 +9,8 @@ Created by Ihsan. Licensed under the [Fair Core License, Version 1.0, ALv2 Futur
 
 > **Disclaimer:** best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
 
+> **Preview:** code-sbx is a preview. It is tested so far on one PC (see Requirements), and bugs are expected. Report bugs as GitHub issues (see "Reporting a bug" below). Report suspected security problems privately, not in a public issue: with GitHub private vulnerability reporting once the repository is public, and until then directly to Ihsan. See [SECURITY.md](SECURITY.md).
+
 ---
 
 ## What code-sbx is
@@ -71,6 +73,8 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 | Command | What it does |
 | :--- | :--- |
 | `.\code-sbx.exe` or `.\code-sbx.exe open [name]` | Starts the IDE in the sandbox and opens its window. `name` is a project folder in `workspace\` (default: the last one used, else `workspace\` itself). Closing the window ends every program inside and undoes the host changes of the session. |
+| `diagnose.bat` or `.\code-sbx.exe diagnose [name]` | The same as `open`, with extra logging for a bug report (see "Reporting a bug"). The window title says "diagnose mode". The sandbox itself is unchanged. |
+| `.\code-sbx.exe report [--isolation]` | Writes a redacted text report to `data\report-<time>.txt` and opens it in Notepad. `--isolation` also runs the isolation self-test (only when no session runs). Nothing is sent anywhere. |
 | `.\code-sbx.exe shell [--workspace <path>]` | A PowerShell 5.1 console inside the sandbox. `exit` or Ctrl+C ends it. |
 | `.\code-sbx.exe log [--all]` | Shows where the logs are, their sizes, what they hold, and the last 40 lines of `data\security.log` (`--all`: the whole file). |
 | `.\code-sbx.exe self-test` | Runs the checks that need no sandbox session (`--host` adds a reversible HKCU test). |
@@ -102,7 +106,18 @@ All paths are inside the code-sbx folder:
 - `branding\`: icon and brand files.
 - `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
 
-Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions, the previous launch is kept as ide-net.log.1), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
+Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions, the previous launch is kept as ide-net.log.1), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed. Diagnose runs write their extra logs and report into `data\diagnose\<time>\` (the newest 3 are kept, none older than 7 days) and `report` writes `data\report-<time>.txt`.
+
+## Reporting a bug
+
+1. Double-click `diagnose.bat` (or run `.\code-sbx.exe diagnose`). It starts code-sbx as usual, with extra logging. The window title says "diagnose mode".
+2. Do what went wrong, then close the window.
+3. code-sbx opens a report in Notepad (and its folder in Explorer). Read it. Your user name, computer name, the code-sbx folder path and similar are replaced by placeholders such as `<user>`, `<pc>` and `<install>`, but you decide what leaves your PC.
+4. Attach the report file to a new GitHub issue (the bug report template asks for it). Nothing is uploaded automatically.
+
+If the problem is that code-sbx does not start, run `.\code-sbx.exe report` instead; with `--isolation` it also runs the isolation self-test.
+
+Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can hold commands you typed, sign-in files and other private data. Do not paste tokens into an issue. A suspected security problem goes to the private channel in [SECURITY.md](SECURITY.md), not into a public issue.
 
 ## Updates
 

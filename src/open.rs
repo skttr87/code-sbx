@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::bridge::Bridge;
+use crate::diagnose::Diagnose;
 use crate::ide_server::IdeServer;
 use crate::lastfolder;
 use crate::link::{LINK_PIPE_ENV, LinkServer, LinkServerOptions};
@@ -35,19 +36,29 @@ pub const NET_LOG_FILE: &str = "ide-net.log";
 pub struct OpenArgs {
     pub folder: Option<String>,
     pub accept_host_changes: bool,
+    /// `diagnose`: the normal start plus extra logging (M011 Step 8, 3b)
+    pub diagnose: bool,
+    /// `--no-open` (diagnose, tests): the report is written but not opened in Notepad and Explorer
+    pub no_open: bool,
 }
 
-/// Arguments after the program name. `open` may come first; `--accept-host-changes` anywhere; the
-/// first plain argument is the folder. Any other flag or a second folder is an error.
+/// Arguments after the program name. `open` or `diagnose` may come first; `--accept-host-changes` anywhere;
+/// the first plain argument is the folder. Any other flag or a second folder is an error.
 pub fn parse_open_args(args: &[String]) -> Result<OpenArgs, String> {
+    let mut out = OpenArgs::default();
     let rest = match args.first().map(String::as_str) {
         Some("open") => &args[1..],
+        Some("diagnose") => {
+            out.diagnose = true;
+            &args[1..]
+        }
         _ => args,
     };
-    let mut out = OpenArgs::default();
     for a in rest {
         if a == "--accept-host-changes" {
             out.accept_host_changes = true;
+        } else if a == "--no-open" && out.diagnose {
+            out.no_open = true;
         } else if a.starts_with('-') {
             return Err(format!("unknown option `{a}`"));
         } else if out.folder.is_some() {
@@ -59,11 +70,11 @@ pub fn parse_open_args(args: &[String]) -> Result<OpenArgs, String> {
     Ok(out)
 }
 
-/// Whether the arguments (after the program name) start the IDE: none at all, `open ...`, or only
-/// `--accept-host-changes`.
+/// Whether the arguments (after the program name) start the IDE: none at all, `open ...`, `diagnose ...`,
+/// or only `--accept-host-changes`.
 pub fn is_open_command(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
-        None | Some("open") => true,
+        None | Some("open" | "diagnose") => true,
         Some(a) => a == "--accept-host-changes",
     }
 }
@@ -100,6 +111,9 @@ pub fn pick_workspace(dist_root: &Path, folder: Option<&str>, last: Option<&str>
 /// One start step: starts a part and registers its stop on the undo stack.
 pub type StepFn<C> = fn(&mut C, &mut UndoStack) -> Result<(), String>;
 
+/// Called after each start step with its name, how long it took and whether it succeeded.
+type StepTiming<'a> = &'a mut dyn FnMut(&str, Duration, bool);
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct StepFailure {
     pub step: &'static str,
@@ -112,8 +126,21 @@ pub fn run_steps<C>(
     undo: &mut UndoStack,
     steps: &[(&'static str, StepFn<C>)],
 ) -> Result<(), StepFailure> {
+    run_steps_timed(ctx, undo, steps, &mut |_, _, _| {})
+}
+
+/// [`run_steps`] that reports each step's duration to `timing` (diagnose mode).
+fn run_steps_timed<C>(
+    ctx: &mut C,
+    undo: &mut UndoStack,
+    steps: &[(&'static str, StepFn<C>)],
+    timing: StepTiming<'_>,
+) -> Result<(), StepFailure> {
     for (name, f) in steps {
-        f(ctx, undo).map_err(|error| StepFailure { step: name, error })?;
+        let t = std::time::Instant::now();
+        let r = f(ctx, undo);
+        timing(name, t.elapsed(), r.is_ok());
+        r.map_err(|error| StepFailure { step: name, error })?;
     }
     Ok(())
 }
@@ -128,6 +155,8 @@ pub struct OpenOptions {
     pub probe_exe: Option<PathBuf>,
     /// Lets the caller close the window and watch its state (the launch flow creates its own).
     pub control: Arc<WindowControl>,
+    /// diagnose mode (extra logs only; nothing about the sandbox changes)
+    pub diagnose: Option<Arc<Diagnose>>,
 }
 
 impl OpenOptions {
@@ -138,6 +167,7 @@ impl OpenOptions {
             accept_host_changes: false,
             probe_exe: None,
             control: WindowControl::new(),
+            diagnose: None,
         }
     }
 }
@@ -218,6 +248,8 @@ struct Flow<'a> {
     restore: Option<lastfolder::Target>,
     /// store the folder the IDE has open (the normal launch; the self-test does not)
     remember_folder: bool,
+    /// diagnose mode: step timings and the window title suffix
+    diagnose: Option<Arc<Diagnose>>,
 }
 
 // ------------------------------------------------------------------ IDE server watchdog
@@ -391,6 +423,7 @@ fn step_window(c: &mut Flow<'_>, _undo: &mut UndoStack) -> Result<(), String> {
     opts.probe_script = c.probe.page.clone();
     opts.frame_probe = c.probe.frame.clone();
     opts.title_bar = c.session.title_bar;
+    opts.diagnose = c.diagnose.is_some();
     // the folder the IDE has open: restored from the last run (same workspace root, also with an explicit
     // argument), and remembered again whenever the IDE page changes it
     let letter = c.session.drive_root.chars().next().unwrap_or('X');
@@ -468,6 +501,8 @@ pub struct PartsRun {
 pub struct FolderPlan {
     pub restore: Option<lastfolder::Target>,
     pub remember: bool,
+    /// diagnose mode
+    pub diagnose: Option<Arc<Diagnose>>,
 }
 
 /// Start the IDE server, relay, bridge and tunnel inside `session`, run the window on this thread until
@@ -481,7 +516,7 @@ pub fn run_parts(
     info: Arc<Mutex<PartsInfo>>,
     folder: FolderPlan,
 ) -> PartsRun {
-    let FolderPlan { restore, remember: remember_folder } = folder;
+    let FolderPlan { restore, remember: remember_folder, diagnose } = folder;
     let mut flow = Flow {
         session,
         dist: dist.to_path_buf(),
@@ -500,9 +535,21 @@ pub fn run_parts(
         proxy_password: String::new(),
         restore,
         remember_folder,
+        diagnose: diagnose.clone(),
     };
     let mut undo = UndoStack::default();
-    let started = run_steps(&mut flow, &mut undo, &start_steps());
+    let started = match diagnose {
+        None => run_steps(&mut flow, &mut undo, &start_steps()),
+        Some(d) => run_steps_timed(&mut flow, &mut undo, &start_steps(), &mut |name, took, ok| {
+            let ok = if ok { "" } else { " (failed)" };
+            if name == "window" {
+                // this step runs until the window is closed
+                d.note(&format!("window step ended after {} ms (it runs until the window closes){ok}", took.as_millis()));
+            } else {
+                d.step(&format!("{name}{ok}"), took);
+            }
+        }),
+    };
     let (ide_port, proxy_port) = (flow.ide_port, flow.proxy_port);
     drop(flow);
     PartsRun { started, teardown: undo.run(), ide_port, proxy_port }
@@ -543,11 +590,20 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     sopts.probe_exe = opts.probe_exe.clone();
     // F2 (6b): the old workspace\.ignore is removed on every launch, before the sandbox runs anything
     let ignore_note = crate::seed::remove_old_workspace_ignore(dist);
+    let diag = opts.diagnose.clone();
+    let t_session = std::time::Instant::now();
     let mut session = Session::start(&sopts).map_err(|error| OpenError {
         step: "session".into(),
         error,
         teardown_problems: Vec::new(),
     })?;
+    if let Some(d) = &diag {
+        d.step("session (recovery, launch self-test)", t_session.elapsed());
+        // after the session start: `data\` has its permissions now, the folder inherits them
+        if let Err(e) = d.open_folder() {
+            eprintln!("code-sbx diagnose: {e}");
+        }
+    }
     println!(
         "code-sbx: launch self-test passed ({} checks). Workspace {} -> {}",
         session.self_test.len(),
@@ -557,7 +613,11 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     if let Err(e) = write_last_workspace(&data_dir, &session.workspace) {
         eprintln!("code-sbx: could not remember the workspace: {e}");
     }
+    let t_seed = std::time::Instant::now();
     seed_agent_files(dist, &session.drive_root, session.environment_facts);
+    if let Some(d) = &diag {
+        d.step("agent files seeded", t_seed.elapsed());
+    }
     // the folder argument is the workspace ROOT (mapped to the drive), not the folder the IDE has open: the stored
     // folder comes back whenever this launch's root is the root it belongs to (load compares the roots)
     let restore = lastfolder::load(&data_dir, &session.workspace);
@@ -592,13 +652,23 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         || NetLog::with_cap(Some(&data_dir.join(crate::watcher::SECURITY_LOG_FILE)), crate::netutil::SECURITY_LOG_CAP),
         |w| w.log(),
     );
-    if let Some(n) = &ignore_note {
-        security_log.log(n);
+    if let Some(d) = &diag {
+        // diagnose mode: copies of the security log (usage every minute) and the process events go to the folder
+        security_log.set_tee(d.security_copy());
+        if let Some(l) = d.log() {
+            session.job.start_process_log(l);
+        }
+        session.job.start_usage_log_every(security_log.clone(), crate::diagnose::USAGE_EVERY);
+    } else {
+        session.job.start_usage_log(security_log.clone());
     }
-    session.job.start_usage_log(security_log.clone());
+    if let Some(n) = &ignore_note {
+        security_log.log(&format!("{} {n}", crate::netutil::local_stamp()));
+    }
     if session.station_created {
         security_log.log(&format!(
-            "window station {} was missing and was created by code-sbx (CreateWindowStationW(NULL)); held for the session",
+            "{} window station {} was missing and was created by code-sbx (CreateWindowStationW(NULL)); held for the session",
+            crate::netutil::local_stamp(),
             session.station_name
         ));
     }
@@ -613,14 +683,19 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     let log_file = data_dir.join(NET_LOG_FILE);
     // F5: the previous launch's log is kept as .1 (one generation), the new launch starts empty
     crate::netutil::rotate_session_log(&log_file);
+    let net_log = NetLog::with_cap(Some(&log_file), crate::netutil::IDE_NET_LOG_CAP);
+    if let Some(d) = &diag {
+        net_log.set_tee(d.net_copy());
+        d.step("watcher, sweeper and limits started", t_seed.elapsed());
+    }
     let parts = run_parts(
         &session,
         dist,
         control,
-        NetLog::with_cap(Some(&log_file), crate::netutil::IDE_NET_LOG_CAP),
+        net_log,
         WindowProbe::default(),
         Arc::new(Mutex::new(PartsInfo::default())),
-        FolderPlan { restore, remember: true },
+        FolderPlan { restore, remember: true, diagnose: diag.clone() },
     );
     let (started, ide_port, proxy_port) = (parts.started, parts.ide_port, parts.proxy_port);
     // stopped before the session ends (the sweeper first: its desktop handle goes with the teardown);
@@ -640,7 +715,14 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     let mut outcomes = parts.teardown;
     session.job.stop_limit_reports();
     session.job.finish_usage_log();
+    let t_teardown = std::time::Instant::now();
     outcomes.extend(session.teardown());
+    if let Some(d) = &diag {
+        d.step("session teardown", t_teardown.elapsed());
+        for o in &outcomes {
+            d.note(&format!("teardown: {}", o.line()));
+        }
+    }
     let workspace = session.workspace.clone();
     let drive_root = session.drive_root.clone();
     drop(session);
@@ -660,9 +742,15 @@ pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
     let mut opts = OpenOptions::new(dist_root);
     opts.folder = args.folder.clone();
     opts.accept_host_changes = args.accept_host_changes;
+    if args.diagnose {
+        opts.diagnose = Some(Diagnose::start(dist_root));
+    }
     let result = run_open(&opts);
     let code = match result {
         Err(e) => {
+            if let Some(d) = &opts.diagnose {
+                d.note(&format!("open failed: {e}"));
+            }
             crate::host::notify_error(&format!("code-sbx open: {e}"));
             1
         }
@@ -686,7 +774,43 @@ pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
     };
     // a message box of the watchdog is answered only after the host is already restored
     opts.control.wait_for_notice();
+    if let Some(d) = &opts.diagnose {
+        finish_diagnose(dist_root, d, args.no_open);
+    }
     code
+}
+
+/// Diagnose mode at the end: the redacted report (with the diagnose logs) goes into the diagnose folder and
+/// is opened in Notepad, the folder in Explorer; one line says what to do with it. Nothing is uploaded.
+fn finish_diagnose(dist_root: &Path, d: &Diagnose, no_open: bool) {
+    let dir = d.dir().or_else(|| d.open_folder().ok());
+    let Some(dir) = dir else {
+        eprintln!("code-sbx diagnose: no diagnose folder could be created, so there is no report");
+        return;
+    };
+    let text = crate::report::build_report(
+        dist_root,
+        &crate::report::ReportOptions {
+            diagnose_dir: Some(dir.clone()),
+            headline: Some(crate::diagnose::CLOSING_LINE.to_string()),
+            ..Default::default()
+        },
+    );
+    let file = dir.join("report.txt");
+    if let Err(e) = crate::report::write_new(&file, &text) {
+        crate::host::notify_error(&format!("code-sbx diagnose: {e}"));
+        return;
+    }
+    println!("code-sbx diagnose: report written to {}", crate::strip_verbatim_prefix(&file).display());
+    println!("{}", crate::diagnose::CLOSING_LINE);
+    if !no_open {
+        if let Err(e) = crate::report::open_in_notepad(&file) {
+            eprintln!("code-sbx diagnose: {e}");
+        }
+        if let Err(e) = crate::report::open_folder_in_explorer(&dir) {
+            eprintln!("code-sbx diagnose: {e}");
+        }
+    }
 }
 
 // ------------------------------------------------------------------ tests
@@ -727,6 +851,20 @@ mod tests {
         assert!(a.accept_host_changes && a.folder.is_none());
         assert!(parse_open_args(&s(&["open", "a", "b"])).is_err());
         assert!(parse_open_args(&s(&["open", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn diagnose_is_the_open_flow_with_a_flag() {
+        assert!(is_open_command(&s(&["diagnose"])));
+        assert!(is_open_command(&s(&["diagnose", "proj"])));
+        let a = parse_open_args(&s(&["diagnose"])).unwrap();
+        assert!(a.diagnose && a.folder.is_none() && !a.no_open);
+        let a = parse_open_args(&s(&["diagnose", "proj", "--no-open", "--accept-host-changes"])).unwrap();
+        assert!(a.diagnose && a.no_open && a.accept_host_changes && a.folder.as_deref() == Some("proj"));
+        assert!(!parse_open_args(&s(&["open", "proj"])).unwrap().diagnose);
+        // --no-open belongs to diagnose only
+        assert!(parse_open_args(&s(&["open", "--no-open"])).is_err());
+        assert!(parse_open_args(&s(&["diagnose", "--bogus"])).is_err());
     }
 
     #[test]

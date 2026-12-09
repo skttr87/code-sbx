@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in code-sbx does not work as described
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing code-sbx. Please run `diagnose.bat`, reproduce the problem, close the window, read the report that opens, and attach it below.
+        Do not paste tokens, passwords or sign-in files. Do not attach `mcp-shell.log` or files from `data\sandbox-home\`.
+        A suspected security problem does not belong here: use private vulnerability reporting (see SECURITY.md).
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+      description: Short steps, so that someone else can repeat them.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: Error messages, what the window showed.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows build
+      description: "Run `winver`, for example: Windows 11 24H2, build 26100.x"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report file
+      description: Drag the report file from `diagnose.bat` (or from `code-sbx.exe report`) here. Read it first; you decide what you attach.
+    validations:
+      required: true

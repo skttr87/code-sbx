@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Automated install checks for a code-sbx release zip on this PC (M011 Step 6a).
 
@@ -348,7 +348,7 @@ if ($Checks -contains 2) {
         $wantDir = [CsbxCheck]::Normalize("D:P(A;OICI;FA;;;$u)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", $D)
         $wantFile = [CsbxCheck]::Normalize("D:P(A;;FA;;;$u)(A;;FA;;;SY)(A;;FA;;;BA)", $D)
         $wantWs = [CsbxCheck]::Normalize("D:P(A;OICI;FA;;;$u)(A;OICI;0x1301bf;;;$ac)S:(ML;OICI;NW;;;LW)", $D -bor [CsbxCheck]::LABEL)
-        $rootItems = @('code-sbx.exe', 'setup.bat', 'sandbox.toml', 'sandbox.local.toml', 'branding', '.cache', 'agent-rules.md',
+        $rootItems = @('code-sbx.exe', 'setup.bat', 'diagnose.bat', 'sandbox.toml', 'sandbox.local.toml', 'branding', '.cache', 'agent-rules.md',
             'readme.md', 'security.md', 'contributing.md', 'license', 'notice', 'third_party_notices.txt')
         $bad = @()
         $ev = @()
