@@ -755,6 +755,8 @@ thread_local! {
     /// diagnostics counters (window thread): frame navigations seen, it calls
     static FRAME_NAVS: Cell<usize> = const { Cell::new(0) };
     static FITS: Cell<usize> = const { Cell::new(0) };
+    /// diagnostics: refused clipboard reads reported by pages (logged: the first 30, then every 20th)
+    static CLIP_BLOCKED: Cell<usize> = const { Cell::new(0) };
     static BG_BRUSH: Cell<HBRUSH> = const { Cell::new(null_mut()) };
     static CONTROLLER: Cell<Ptr> = const { Cell::new(null_mut()) };
     static WEBVIEW: Cell<Ptr> = const { Cell::new(null_mut()) };
@@ -1236,6 +1238,10 @@ unsafe fn on_web_message(_sender: usize, args: Ptr) {
             handle_theme(&source, &json);
             return;
         }
+        if let Some(path) = clipboard::parse_clip_blocked(&json) {
+            log_clip_blocked(&source, path);
+            return;
+        }
         if json != clipboard::PASTE_REQUEST_JSON {
             if ctx(|c| c.ctl.record_messages.load(Ordering::SeqCst)) {
                 let msg = take_string(args, a.try_get_string);
@@ -1283,6 +1289,36 @@ unsafe fn on_web_message(_sender: usize, args: Ptr) {
         }
         PostMessageW(HWND_MAIN.get(), WM_APP_PASTE, 0, 0);
     }
+}
+
+/// Diagnostics (F5): a page reports that a clipboard read was refused (or, for the IDE page, that readText
+/// was looked at). Logged without any content: the path, the frame class the host works out itself, whether
+/// our window was the foreground window and the time since the window was created.
+unsafe fn log_clip_blocked(source: &str, path: &str) {
+    unsafe {
+        let n = CLIP_BLOCKED.get() + 1;
+        CLIP_BLOCKED.set(n);
+        if n > 30 && n % 20 != 0 {
+            return;
+        }
+        let top = {
+            let webview = WEBVIEW.get();
+            if webview.is_null() { String::new() } else { take_string(webview, vt::<WebViewVtbl>(webview).get_source) }
+        };
+        let class = ctx(|c| clipboard::frame_class(source, &top, &c.ide_origin));
+        let fg = GetForegroundWindow() == HWND_MAIN.get();
+        wlog(&format!(
+            "clipboard read blocked #{n}: path={path} frame={class} host={} foreground={fg} since window created={}ms",
+            log_host(source),
+            window_age_ms()
+        ));
+    }
+}
+
+/// Milliseconds since the window was created (first call = creation).
+fn window_age_ms() -> u128 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis()
 }
 
 /// WM_APP_BANNER: run the waiting banner script in the TOP-LEVEL IDE document (ExecuteScript never reaches
@@ -2219,6 +2255,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
             return Err(format!("CreateWindowExW failed (error {e})"));
         }
         HWND_MAIN.set(hwnd);
+        window_age_ms();
         opts.control.hwnd.store(hwnd as isize, Ordering::SeqCst);
         if opts.control.is_closing() {
             // a close (or a failed part) was requested before the window existed

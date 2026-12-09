@@ -41,7 +41,7 @@ pub struct NetLog {
 pub const NET_LOG_CAP: u64 = 256 * 1024;
 /// `data\security.log`: 8 MiB, then one roll to `.1` (at most 16 MiB in total).
 pub const SECURITY_LOG_CAP: u64 = 8 * 1024 * 1024;
-/// `data\ide-net.log`: 2 MiB, then one roll to `.1` (the file is also reset at each launch).
+/// `data\ide-net.log`: 2 MiB, then one roll to `.1` (at each launch the previous file is kept as .1).
 pub const IDE_NET_LOG_CAP: u64 = 2 * 1024 * 1024;
 
 /// The log file lives in `data\` (host-only), so plain writes are fine; only its size is capped.
@@ -52,6 +52,21 @@ struct LogFile {
     cap: u64,
 }
 
+/// Start of a session log: the file of the previous launch becomes `<name>.1` (an older `.1` is replaced, so
+/// one generation is kept and the total stays within twice the size cap), and the log starts empty. When the
+/// rename fails the old file is removed instead (the log never grows past the cap).
+pub fn rotate_session_log(path: &Path) {
+    let mut old = path.to_path_buf().into_os_string();
+    old.push(".1");
+    let old = std::path::PathBuf::from(old);
+    if std::fs::symlink_metadata(path).is_err() {
+        return;
+    }
+    let _ = std::fs::remove_file(&old);
+    if std::fs::rename(path, &old).is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+}
 /// `YYYY-MM-DD HH:MM:SS.mmm +HH:MM`: the local time with its UTC offset (DST included, as the OS applies it).
 pub fn local_stamp() -> String {
     use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -849,6 +864,25 @@ mod tests {
             }
         }
         assert!(freed, "a dropped listener's port could never be bound again in 20 rounds");
+    }
+
+    #[test]
+    fn the_session_log_keeps_one_previous_generation() {
+        let d = std::env::current_dir().unwrap().join(".tmp").join(format!("rotate-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("ide-net.log");
+        let old = d.join("ide-net.log.1");
+        rotate_session_log(&p); // nothing there: nothing happens
+        assert!(!p.exists() && !old.exists());
+        std::fs::write(&p, "launch 1\n").unwrap();
+        rotate_session_log(&p);
+        assert!(!p.exists());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "launch 1\n");
+        std::fs::write(&p, "launch 2\n").unwrap();
+        rotate_session_log(&p);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "launch 2\n", "one generation only");
+        assert!(!p.exists() && !d.join("ide-net.log.2").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

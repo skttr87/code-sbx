@@ -49,6 +49,32 @@ pub fn strip_clipboard_read(allow: &str) -> String {
 
 /// The data-free message the page posts (`{type:"codesbx-paste-request"}`, as WebMessageAsJson).
 pub const PASTE_REQUEST_JSON: &str = r#"{"type":"codesbx-paste-request"}"#;
+/// The data-free diagnostics message of a refused clipboard read: type "codesbx-clip-blocked" and a path from this list.
+pub const CLIP_BLOCK_PATHS: &[&str] = &["read", "readText", "execCommand-paste", "readText-ide-probe"];
+
+/// The path of a well-formed refused-read message (exact shape and a known path), else None.
+pub fn parse_clip_blocked(json: &str) -> Option<&'static str> {
+    CLIP_BLOCK_PATHS
+        .iter()
+        .find(|p| json == format!("{{\"type\":\"codesbx-clip-blocked\",\"path\":\"{p}\"}}"))
+        .copied()
+}
+
+/// Frame class of the sender of a diagnostics message: the top page of the IDE, a webview (extension pages,
+/// *.vscode-cdn.net) or anything else.
+pub fn frame_class(source: &str, top: &str, ide_origin: &str) -> &'static str {
+    if paste_request_source_ok(source, ide_origin) && same_document(source, top) {
+        return "top page";
+    }
+    let l = source.to_ascii_lowercase();
+    let host = l.strip_prefix("https://").map(|r| r.split(['/', '?', '#', ':']).next().unwrap_or(""));
+    if host.is_some_and(|h| h.ends_with(".vscode-cdn.net")) {
+        "webview"
+    } else {
+        "other"
+    }
+}
+
 /// At most one accepted paste request per this interval.
 pub const PASTE_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -111,6 +137,13 @@ pub fn intent_refusal(i: &Intent) -> Option<&'static str> {
 
 const LOCKDOWN_TEMPLATE: &str = r#"(function () {
 'use strict';
+// diagnostics: a data-free report that a read was refused (at most 5 per document; the host judges and logs it)
+var note = (function () {
+  var n = 0;
+  return function (path) {
+    try { if (n++ < 5 && window.chrome && window.chrome.webview) { window.chrome.webview.postMessage({ type: 'codesbx-clip-blocked', path: path }); } } catch (e) {}
+  };
+})();
 try {
   if (location.origin === '__IDE_ORIGIN__' && window.top === window) {
     var inTerm = function (t) { return t && t.closest ? t.closest('.xterm') : null; };
@@ -145,15 +178,18 @@ try {
 try {
   var P = window.Clipboard && window.Clipboard.prototype;
   if (P) {
-    var reject = function () { return Promise.reject(new DOMException('code-sbx: reading the clipboard is disabled', 'NotAllowedError')); };
+    var reject = function () { note('read'); return Promise.reject(new DOMException('code-sbx: reading the clipboard is disabled', 'NotAllowedError')); };
+    var rejectText = function () { note('readText'); return Promise.reject(new DOMException('code-sbx: reading the clipboard is disabled', 'NotAllowedError')); };
     var ide = location.origin === '__IDE_ORIGIN__';
     Object.defineProperty(P, 'read', { value: reject, writable: false, configurable: false });
-    Object.defineProperty(P, 'readText', { value: ide ? undefined : reject, writable: false, configurable: false });
+    // the IDE page sees readText as undefined (the workbench then leaves Ctrl+V to the native paste event); the
+    // getter only reports each access (diagnostics, no content), it returns the same undefined
+    Object.defineProperty(P, 'readText', ide ? { get: function () { note('readText-ide-probe'); return undefined; }, configurable: false } : { value: rejectText, writable: false, configurable: false });
   }
 } catch (e) { console.error('code-sbx clipboard stub: ' + e); }
 try {
   var ec = Document.prototype.execCommand;
-  Object.defineProperty(Document.prototype, 'execCommand', { value: function (c) { if (String(c).toLowerCase() === 'paste') { return false; } return ec.apply(this, arguments); }, writable: false, configurable: false });
+  Object.defineProperty(Document.prototype, 'execCommand', { value: function (c) { if (String(c).toLowerCase() === 'paste') { note('execCommand-paste'); return false; } return ec.apply(this, arguments); }, writable: false, configurable: false });
 } catch (e) { console.error('code-sbx execCommand stub: ' + e); }
 try {
   var strip = function (v) { return String(v).split(';').filter(function (p) { return !/^\s*clipboard-read(\s|$)/i.test(p); }).join(';'); };
@@ -306,9 +342,9 @@ mod tests {
     fn script_rejects_reads_and_keeps_writes() {
         let s = lockdown_script("http://127.0.0.1:47613/");
         assert!(s.contains("Object.defineProperty(P, 'read', { value: reject"));
-        assert!(s.contains("Object.defineProperty(P, 'readText', { value: ide ? undefined : reject"));
+        assert!(s.contains("get: function () { note('readText-ide-probe'); return undefined; }") && s.contains("{ value: rejectText, writable: false, configurable: false }"));
         assert!(s.contains("Promise.reject(new DOMException('code-sbx: reading the clipboard is disabled', 'NotAllowedError'))"));
-        assert!(s.contains("=== 'paste') { return false; }"));
+        assert!(s.contains("=== 'paste') { note('execCommand-paste'); return false; }"));
         // writing is never touched
         assert!(!s.contains("writeText") && !s.contains("'write'") && !s.contains("clipboard-write"));
         // the IDE origin is substituted without a trailing slash, nothing is left over
@@ -317,6 +353,33 @@ mod tests {
         // the three further measures are in the same script
         assert!(s.contains("xterm-helper-textarea") && s.contains("e.stopImmediatePropagation()"));
         assert!(s.contains("MutationObserver") && s.contains("clipboard-read"));
+    }
+
+    #[test]
+    fn refused_reads_are_reported_without_data_and_judged_by_the_host() {
+        let s = lockdown_script("http://127.0.0.1:47613");
+        for p in CLIP_BLOCK_PATHS {
+            assert!(s.contains(&format!("note('{p}')")), "{p}");
+        }
+        assert!(s.contains("type: 'codesbx-clip-blocked'") && s.contains("n++ < 5"));
+        // only the exact shape with a known path is accepted
+        assert_eq!(parse_clip_blocked(r#"{"type":"codesbx-clip-blocked","path":"read"}"#), Some("read"));
+        assert_eq!(parse_clip_blocked(r#"{"type":"codesbx-clip-blocked","path":"readText-ide-probe"}"#), Some("readText-ide-probe"));
+        for bad in [
+            r#"{"type":"codesbx-clip-blocked","path":"other"}"#,
+            r#"{"type":"codesbx-clip-blocked","path":"read","x":1}"#,
+            r#"{"path":"read","type":"codesbx-clip-blocked"}"#,
+            "",
+        ] {
+            assert_eq!(parse_clip_blocked(bad), None, "{bad}");
+        }
+        let o = "http://127.0.0.1:47613/";
+        let top = "http://127.0.0.1:47613/?tkn=x";
+        assert_eq!(frame_class("http://127.0.0.1:47613/?tkn=x#a", top, o), "top page");
+        assert_eq!(frame_class("http://127.0.0.1:47613/other", top, o), "other");
+        assert_eq!(frame_class("https://abc.vscode-cdn.net/pre/index.html", top, o), "webview");
+        assert_eq!(frame_class("https://example.com/", top, o), "other");
+        assert_eq!(frame_class("https://evil.vscode-cdn.net.example.com/", top, o), "other");
     }
 
     #[test]

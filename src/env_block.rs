@@ -41,6 +41,13 @@ pub fn sandbox_home_dir(dist_root: &Path) -> PathBuf {
     dist_root.join("data").join("sandbox-home")
 }
 
+/// PowerShell 5.1 module analysis cache file (`PSModuleAnalysisCachePath`). Inside the AppContainer the default
+/// location under LOCALAPPDATA does not resolve and PowerShell wrote `Microsoft\Windows\PowerShell` into the
+/// current folder (the user's project).
+pub fn ps_module_analysis_cache_path(dist_root: &Path) -> PathBuf {
+    sandbox_home_dir(dist_root).join("AppData").join("Local").join("Microsoft").join("Windows").join("PowerShell").join("ModuleAnalysisCache")
+}
+
 /// Our git config file (GIT_CONFIG_GLOBAL).
 pub fn sandbox_git_config_path(dist_root: &Path) -> PathBuf {
     sandbox_home_dir(dist_root).join(".gitconfig")
@@ -74,6 +81,7 @@ pub fn prepare_sandbox_home(dist_root: &Path) -> Result<(), String> {
         PathBuf::from("tmp"),
         PathBuf::from("AppData").join("Roaming"),
         PathBuf::from("AppData").join("Local"),
+        PathBuf::from("AppData").join("Local").join("Microsoft").join("Windows").join("PowerShell"),
     ] {
         let p = home.join(sub);
         judge(&p, crate::safefs::ensure_dir(&home, &p))?;
@@ -164,6 +172,7 @@ pub fn build_sandbox_env_map(
     insert_ci(&mut map, "LOCALAPPDATA", &lossy(&home.join("AppData").join("Local")));
     insert_ci(&mut map, "TEMP", &lossy(&tmp));
     insert_ci(&mut map, "TMP", &lossy(&tmp));
+    insert_ci(&mut map, "PSModuleAnalysisCachePath", &lossy(&ps_module_analysis_cache_path(dist_root)));
 
     insert_ci(&mut map, "PATH", &sandbox_path_entries(dist_root, &system_root, cfg.compat.cmd_shim).join(";"));
     if cfg.compat.cmd_shim {
@@ -290,6 +299,8 @@ mod tests {
         for k in ["TEMP", "TMP", "APPDATA", "LOCALAPPDATA"] {
             assert!(get(k).unwrap().starts_with(&hs), "{k} must be under sandbox-home");
         }
+        assert_eq!(get("PSModuleAnalysisCachePath").as_deref(), Some(ps_module_analysis_cache_path(&dist).to_string_lossy().as_ref()));
+        assert!(get("PSModuleAnalysisCachePath").unwrap().starts_with(&hs));
         assert_eq!(get("SystemDrive").as_deref(), Some("C:"));
         assert_eq!(get("SystemRoot").as_deref(), Some(r"C:\WINDOWS"));
         assert_eq!(get("PATHEXT").as_deref(), Some(".COM;.EXE;.BAT;.CMD;.VBS"));
@@ -365,7 +376,7 @@ mod tests {
         let dist = temp_dir("sbx-home");
         prepare_sandbox_home(&dist).unwrap();
         let home = sandbox_home_dir(&dist);
-        for sub in ["tmp", r"AppData\Roaming", r"AppData\Local"] {
+        for sub in ["tmp", r"AppData\Roaming", r"AppData\Local", r"AppData\Local\Microsoft\Windows\PowerShell"] {
             assert!(home.join(sub).is_dir(), "{sub}");
         }
         let cfg = sandbox_git_config_path(&dist);

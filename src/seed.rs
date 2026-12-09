@@ -59,8 +59,10 @@ pub fn merge_ide_settings(existing: &str, drive_root: &str) -> Result<String, St
 /// server's Machine settings only count for machine, window and resource scope, so APPLICATION-scope keys
 /// (`update.mode`, `extensions.autoUpdate`, `extensions.autoCheckUpdates`, `window.menuBarVisibility`) written
 /// to the files above are ignored. A default is honoured at any scope and a change the user makes persists.
-/// The first four stay off at every start unless the user turns them on in the workbench; the last two are
-/// only starting values.
+/// The first four stay off at every start unless the user turns them on in the workbench; the rest are
+/// only starting values. `search.exclude` replaces the workspace `.ignore` we used to write (the workbench
+/// MERGES an object default with the built-in one, so `**/node_modules`, `**/bower_components` and
+/// `**/*.code-search` stay; measured in the served workbench, 1.143).
 pub const WEB_DEFAULTS: &[(&str, &str)] = &[
     ("update.mode", "\"none\""),
     ("extensions.autoUpdate", "\"off\""),
@@ -68,6 +70,10 @@ pub const WEB_DEFAULTS: &[(&str, &str)] = &[
     ("telemetry.telemetryLevel", "\"off\""),
     ("window.menuBarVisibility", "\"classic\""),
     ("workbench.colorTheme", "\"Dark 2026\""),
+    (
+        "search.exclude",
+        "{\"**/.venv\":true,\"**/__pycache__\":true,\"**/*.pyc\":true,\"**/target\":true,\"**/dist\":true}",
+    ),
 ];
 
 /// `{"key":value,...}` of [`WEB_DEFAULTS`] (valid JSON and valid JavaScript).
@@ -213,14 +219,25 @@ fn seed_git_config_for_home(
     crate::safefs::write_atomic(base, &gitconfig_path, &gitcfg)
 }
 
-fn seed_workspace_ignore(dist_root: &Path) -> Result<(), String> {
-    let ws_dir = dist_root.join("workspace");
-    crate::safefs::ensure_dir(&ws_dir, &ws_dir)?;
-    let ignore_path = ws_dir.join(".ignore");
-    let content = ".venv/\n__pycache__/\nnode_modules/\n*.pyc\ntarget/\ndist/\n";
-    crate::safefs::write_atomic(&ws_dir, &ignore_path, content)
-}
+/// What earlier versions wrote to `workspace\.ignore` (the only content ever written, M004 on).
+const OLD_WORKSPACE_IGNORE: &str = ".venv/\n__pycache__/\nnode_modules/\n*.pyc\ntarget/\ndist/\n";
 
+/// The search excludes are IDE defaults now ([`WEB_DEFAULTS`]). A `workspace\.ignore` that is exactly what
+/// we wrote is removed (link-safe, best effort); any other content, or a link, is the user's and stays.
+/// Called at every launch (host side, before the sandbox starts a process). Returns a line for
+/// `security.log` when the file was removed or could not be handled; `None` when there was nothing to do.
+pub fn remove_old_workspace_ignore(dist_root: &Path) -> Option<String> {
+    let ws_dir = dist_root.join("workspace");
+    if !ws_dir.is_dir() {
+        return None;
+    }
+    let ignore_path = ws_dir.join(".ignore");
+    match crate::safefs::remove_if_owned(&ws_dir, &ignore_path, |t| t == OLD_WORKSPACE_IGNORE) {
+        Ok(Some(true)) => Some(format!("removed the old workspace .ignore written by earlier code-sbx versions ({}); search excludes are IDE defaults now", ignore_path.display())),
+        Ok(_) => None,
+        Err(e) => Some(format!("workspace .ignore left untouched, {e} ({})", ignore_path.display())),
+    }
+}
 fn seed_agent_hooks(dist_root: &Path, cfg: &SandboxConfig) -> Result<(), String> {
     let exe_path = dist_root.join("code-sbx.exe");
     let hook_cmd = format!(
@@ -286,7 +303,6 @@ pub fn seed_all(dist_root: &Path, cfg: &SandboxConfig) -> Result<(), String> {
     let data = dist_root.join("data");
     seed_git_config_for_home(dist_root, &data, &data.join("home"), cfg)?;
     seed_git_config_for_home(dist_root, &sandbox_data, &sandbox_data.join("home"), cfg)?;
-    seed_workspace_ignore(dist_root)?;
     seed_agent_hooks(dist_root, cfg)?;
     seed_and_sync_agent_rules(dist_root, cfg)?;
     Ok(())
@@ -345,6 +361,7 @@ mod tests {
             "\"telemetry.telemetryLevel\":\"off\"",
             "\"window.menuBarVisibility\":\"classic\"",
             "\"workbench.colorTheme\":\"Dark 2026\"",
+            "\"search.exclude\":{\"**/.venv\":true,",
         ] {
             assert!(j.contains(want), "{want} in {j}");
         }
@@ -356,6 +373,35 @@ mod tests {
         for k in ["update.mode", "extensions.autoUpdate", "extensions.autoCheckUpdates", "telemetry.telemetryLevel"] {
             assert!(m.contains(k) && j.contains(k), "{k}");
         }
+    }
+
+    #[test]
+    fn the_old_workspace_ignore_is_removed_only_when_it_is_exactly_ours() {
+        let d = temp_dir("ws-ignore");
+        let ws = d.join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+        let ig = ws.join(".ignore");
+        fs::write(&ig, OLD_WORKSPACE_IGNORE).unwrap();
+        let msg = remove_old_workspace_ignore(&d);
+        assert!(msg.is_some_and(|m| m.starts_with("removed")));
+        assert_eq!(remove_old_workspace_ignore(&d), None, "second launch: nothing to do");
+        assert!(!ig.exists(), "ours: removed");
+        // edited by the user: stays
+        for mine in [format!("{OLD_WORKSPACE_IGNORE}my/\n"), "build/\n".to_string(), OLD_WORKSPACE_IGNORE.replace('\n', "\r\n")] {
+            fs::write(&ig, &mine).unwrap();
+            assert!(remove_old_workspace_ignore(&d).is_none_or(|m| !m.contains("untouched")));
+            assert_eq!(fs::read_to_string(&ig).unwrap(), mine);
+        }
+        // absent: fine, and nothing is written
+        fs::remove_file(&ig).unwrap();
+        assert!(remove_old_workspace_ignore(&d).is_none_or(|m| !m.contains("untouched")));
+        assert!(!ig.exists());
+        // its patterns are IDE defaults now
+        let j = web_defaults_json();
+        for p in [".venv", "__pycache__", "*.pyc", "target", "dist"] {
+            assert!(j.contains(&format!("\"**/{p}\":true")), "{p}");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

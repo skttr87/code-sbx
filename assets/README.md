@@ -29,7 +29,7 @@ code-sbx runs from the folder you unpack it into. It is not fully self-contained
 
 ## Where to install
 
-Unpack the release zip into a folder you own on a local NTFS drive, for example `D:\code-sbx`.
+Unpack the release zip into a folder you own on a local NTFS drive, for example `D:\code-sbx`. Prefer a short path without your user name: Python virtual environments and some tools print the real host path of the workspace and the sandbox home.
 
 - Not the root of a drive (`D:\` is refused).
 - A network location (UNC path or network drive) and the `Program Files`, `Program Files (x86)` and Windows folders are refused.
@@ -102,19 +102,19 @@ All paths are inside the code-sbx folder:
 - `branding\`: icon and brand files.
 - `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
 
-Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions, emptied at each launch), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
+Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions, the previous launch is kept as ide-net.log.1), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 
 ## Updates
 
 - code-sbx does not update itself or its components from upstream. The core (code-sbx and the pinned downloads) changes only through a new code-sbx release that Ihsan approved, with new pinned SHA-256 values.
-- Extension update checks, automatic extension updates and telemetry are set off in the IDE settings at every IDE start. There is no switch to turn them on yet.
+- IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
 - code-sbx itself sends no usage data.
 
 ## Known limits
 
 code-sbx is a best-effort sandbox. These limits are known today (details in [SECURITY.md](SECURITY.md)):
 
-- Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
+- Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
@@ -125,6 +125,9 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - `cmd /c <full path>.exe`, `where`, and `dir` on `C:\Windows\...` fail inside; bare names, PowerShell and `X:\` paths work.
 - Git over SSH does not work (use HTTPS); `git clone file:///X:/...` fails (use a plain path).
 - Git and some other tools show the host path of the workspace instead of `X:\`.
+- There is no isolation between projects: every project in `workspace\` is readable and writable by any program or agent inside, and `X:\` is the whole workspace. Keep anything an agent must not touch outside `workspace\`.
+- `tasklist` does not work inside (it fails, and in a terminal it may hang until Ctrl+C); use `Get-Process` in PowerShell.
+- Explorer may show the code-sbx drive (`X:`) with the label of the host volume (for example `Data`): Windows uses the host volume label for such drives, and our label shows only when that volume has none. Cosmetic.
 - Windows Credential Manager cannot be used inside; tools must store sign-ins in files.
 - Sign-ins that need a localhost callback do not work; the paste-code flow does. Token refresh after expiry is untested.
 - If the IDE server stops, the window shows a message and the session ends (no automatic restart).

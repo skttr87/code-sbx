@@ -19,7 +19,7 @@ Everything that runs "inside" (the VSCodium IDE server on code-sbx's own Node.js
 - **IDE window.** The IDE is shown in code-sbx's own WebView2 window on your desktop. That window runs on the host but is designed to treat the IDE as an untrusted web page: no remote debugging port, DevTools and the built-in context menu off, downloads and file pickers blocked, permission requests denied, external links sent to your browser only after you confirm.
 - **Clipboard.** Programs and scripts inside cannot read the clipboard on their own. Text you paste (Ctrl+V), or a right-click paste in the terminal, reaches them.
 - **Host-only data.** The `data\` folder (except `data\sandbox-home\`) gets permissions that exclude the sandbox. Logs, the session state and crash-recovery files live there.
-- **Updates.** code-sbx downloads only pinned component versions and checks each against a fixed SHA-256 value. Core components change only through a release Ihsan approved. Extension update checks, automatic extension updates and telemetry are set off in the IDE settings at every IDE start; there is no switch to turn them on yet.
+- **Updates.** code-sbx downloads only pinned component versions and checks each against a fixed SHA-256 value. Core components change only through a release Ihsan approved. IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: a user can change them in Settings, and an extension whose Auto Update the user turns on is updated from the gallery.
 
 The host changes of a session (the drive letter, its Explorer label and icon in HKCU, the window-station access entry) are undone when the window closes, and recorded so that crash recovery can undo them later. The permission changes on the code-sbx folder and on `workspace\` are kept; they are part of the install.
 
@@ -30,9 +30,10 @@ The host changes of a session (the drive letter, its Explorer label and icon in 
 - **What is visible inside:**
   - the host path of the workspace (Git and other tools that resolve real paths show it instead of the drive letter);
   - the host path of the sandbox home (in the terminal and the UI), which reveals where code-sbx is installed and can contain your Windows user name (for example `C:\Users\<you>\...`);
-  - your user name and the computer name;
+  - your user name and the computer name: the Windows account name is visible (for example `whoami` or `WindowsIdentity`) even though the `USERNAME` variable is empty;
   - session details: the MachineGuid, parts of your HKCU registry (including recent documents), the last-input time, system parameters including the wallpaper path, and listings of `System32` and `Program Files`.
-- **The workspace is fully writable.** Everything inside can read, change and delete your project. Use Git and backups.
+- **The workspace is fully writable, with no isolation between projects.** Everything inside can read, change and delete every project in `workspace\` (`X:\` is the whole workspace). Use Git and backups, and keep anything an agent must not touch outside `workspace\`.
+- **Host paths in tools.** Python virtual environments and some tools print the real host path of the workspace and the sandbox home. Install in a short path without your user name (for example `D:\code-sbx`) so that less personal data shows.
 - **System message boxes.** Code inside can make Windows show a system message box on your desktop. code-sbx warns (badge and banner) and logs it. A few crash cases can still show a box; a program that causes boxes repeatedly may be ended.
 - **After a crash (L6).** If code-sbx itself is killed or crashes (it does not run its teardown on a crash), the drive letter, the window-station access entry and other session leftovers stay until you run `code-sbx.exe cleanup-host` or start code-sbx again. Run `cleanup-host` after any crash.
 - **Links reach the LAN after you confirm (L8).** A link opened from inside goes to your normal browser only after you confirm it in a dialog. code-sbx checks the address but does not resolve host names, so a confirmed link to an intranet name opens in your browser and can reach your local network. Read the address before you confirm.
@@ -52,7 +53,7 @@ The host changes of a session (the drive letter, its Explorer label and icon in 
 - **Sign-ins.** Sign-ins that need a localhost callback do not work; the paste-code flow works. Token refresh after expiry is untested. Sign-in tokens are stored as plain files in `data\sandbox-home\`: do not sync it to cloud storage and run `logout` before passing the folder on.
 - **Windows Credential Manager** cannot be written inside; tools must use file-based credential storage.
 - **Agents.** Antigravity's built-in command runner does not work inside; its agent uses code-sbx's `sbx-shell` tool, which depends on Antigravity's current configuration files (a vendor update could change this).
-- **Tools with limits inside:** Git over SSH (use HTTPS), `git clone file:///X:/...`, `cmd /c <full path>.exe`, `where`, `dir` on `C:\Windows\...`; GUI programs are invisible; Java, MSBuild, Docker CLI and WSL are untested.
+- **Tools with limits inside:** Git over SSH (use HTTPS), `git clone file:///X:/...`, `cmd /c <full path>.exe`, `where`, `dir` on `C:\Windows\...`, `tasklist` (use `Get-Process`); GUI programs are invisible; Java, MSBuild, Docker CLI and WSL are untested.
 - **The IDE window and code-sbx run on the host.** They handle data from the sandbox and are part of what you trust.
 - **What you allow.** Workspace trust, extensions you install, sign-ins you give the agents, and links you confirm are your decisions. The agent rules (`agent-rules.md`) and the boundary hook are guidance for the agents, not enforcement; the sandbox is the enforcement.
 - **Untested so far:** a standard (non-admin) user, long or non-ASCII install paths, ReFS, network drives, sleep/resume, high DPI, interaction with antivirus software, Windows 10.

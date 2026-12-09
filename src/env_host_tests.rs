@@ -319,6 +319,69 @@ fn host_sandbox_env_language_git_python() {
     assert!(failed.is_empty(), "failed checks: {failed:?}");
 }
 
+/// M011 6b F3/F6: PowerShell must not write `Microsoft\Windows\PowerShell\ModuleAnalysisCache` into the current
+/// folder (the project), and a measurement of what the sandbox resolves for the profile folders; then `tasklist`
+/// with a timeout (it was reported to hang). The tasklist run is last because a timeout ends the session's job.
+#[test]
+#[ignore = "host: powershell cache folder, tasklist"]
+fn host_powershell_cache_stays_out_of_the_project_and_tasklist_is_measured() {
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let top = project_tmp("m011-ps-cache");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    opts.probe_exe = Some(bin);
+    let s = Session::start(&opts).expect("session");
+    let ps = Path::new(PS);
+    let script = "$e=$env:PSModuleAnalysisCachePath; 'CACHEVAR=' + $e; 'LOCALAPPDATA=' + $env:LOCALAPPDATA; \
+        'FOLDER=' + [Environment]::GetFolderPath('LocalApplicationData'); 'CWD=' + (Get-Location).Path; \
+        'WHOAMI=' + [Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+        $m = Get-Module -ListAvailable | Measure-Object; 'MODULES=' + $m.Count; \
+        Import-Module Microsoft.PowerShell.Utility; 'DONE'";
+    let cl = format!("powershell.exe -NoProfile -Command \"{script}\"");
+    let (c, o) = s.run_command(ps, &cl, 120).expect("powershell");
+    println!("powershell exit {c}:\n{o}");
+    let ws = dist.join("workspace");
+    let stray = ws.join("Microsoft");
+    let cache = crate::env_block::ps_module_analysis_cache_path(&dist);
+    println!("stray folder in the project: {} / cache file in the sandbox home: {}", stray.exists(), cache.exists());
+
+    // the cache folder is writable for the sandbox (a probe file next to the cache path)
+    let probe = r#"$e=$env:PSModuleAnalysisCachePath; Set-Content -Path ($e + '.probe') -Value x; 'PROBE=' + (Test-Path ($e + '.probe'))"#;
+    let (c2, o2) = s.run_command(ps, &format!("powershell.exe -NoProfile -Command \"{probe}\""), 60).expect("probe");
+    println!("probe exit {c2}: {}", o2.trim());
+    assert!(o2.contains("PROBE=True"), "the cache folder must be writable: {o2}");
+    // baseline: without the variable (empty), where does PowerShell put its cache?
+    let (cb, ob) = s
+        .run_command_with_env(ps, "powershell.exe -NoProfile -Command \"Get-Module -ListAvailable | Out-Null; (Get-Location).Path\"", 60, &[("PSModuleAnalysisCachePath", "")])
+        .expect("baseline");
+    println!("baseline (variable empty) exit {cb}: {} / stray folder: {}", ob.trim(), ws.join("Microsoft").exists());
+    let _ = std::fs::remove_dir_all(ws.join("Microsoft"));
+
+    // F6: tasklist variants, each started by PowerShell with a 10 s limit (only that child is killed)
+    let tl = r#"function T($a){ $f=$env:TEMP+'\tl.txt'; $e=$env:TEMP+'\tl.err'; $sw=[Diagnostics.Stopwatch]::StartNew(); $p=Start-Process tasklist.exe -ArgumentList $a -PassThru -WindowStyle Hidden -RedirectStandardOutput $f -RedirectStandardError $e; if($p.WaitForExit(10000)){ 'TL ['+$a+'] exit '+$p.ExitCode+' in '+$sw.ElapsedMilliseconds+' ms: '+((Get-Content $f,$e -ErrorAction SilentlyContinue | Select-Object -First 2) -join ' | ') } else { $p.Kill(); 'TL ['+$a+'] HANG (killed after 10 s)' } }; T '/FI \"IMAGENAME eq cmd.exe\"'; T '/NH'; T '/FI \"PID eq 4\" /NH'; T '/SVC'"#;
+    let (c3, o3) = s.run_command(ps, &format!("powershell.exe -NoProfile -Command \"{tl}\""), 120).expect("tasklist variants");
+    println!("tasklist variants exit {c3}:\n{o3}");
+    let t0 = Instant::now();
+    let tl = s.run_command(Path::new(&format!(r"{SYS32}\tasklist.exe")), "tasklist.exe /NH", 20);
+    println!("tasklist piped directly after {:?}: {:?}", t0.elapsed(), tl.as_ref().map(|(c, o)| (*c, o.chars().take(200).collect::<String>())));
+    let mut s = s;
+    let outcomes = s.teardown();
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("DONE"), "{o}");
+    assert!(!stray.exists(), "PowerShell wrote Microsoft\\ into the project folder");
+}
 /// M009 Step 6b manual-test bug: `git status` in a folder that is not a repository failed with
 /// "failed to stat <dist>: Permission denied" because git walked above the workspace root.
 /// GIT_CEILING_DIRECTORIES (parent of the workspace root) makes it answer "not a git repository"

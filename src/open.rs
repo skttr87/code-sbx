@@ -541,6 +541,8 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     sopts.workspace = pick;
     sopts.accept_host_changes = opts.accept_host_changes;
     sopts.probe_exe = opts.probe_exe.clone();
+    // F2 (6b): the old workspace\.ignore is removed on every launch, before the sandbox runs anything
+    let ignore_note = crate::seed::remove_old_workspace_ignore(dist);
     let mut session = Session::start(&sopts).map_err(|error| OpenError {
         step: "session".into(),
         error,
@@ -590,6 +592,9 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         || NetLog::with_cap(Some(&data_dir.join(crate::watcher::SECURITY_LOG_FILE)), crate::netutil::SECURITY_LOG_CAP),
         |w| w.log(),
     );
+    if let Some(n) = &ignore_note {
+        security_log.log(n);
+    }
     session.job.start_usage_log(security_log.clone());
     if session.station_created {
         security_log.log(&format!(
@@ -606,8 +611,8 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     session.job.start_limit_reports(crate::job::limit_report_sink(security_log, warnings.notice_fn()));
 
     let log_file = data_dir.join(NET_LOG_FILE);
-    let _ = std::fs::remove_file(&log_file);
-    let _ = std::fs::remove_file(data_dir.join(format!("{NET_LOG_FILE}.1")));
+    // F5: the previous launch's log is kept as .1 (one generation), the new launch starts empty
+    crate::netutil::rotate_session_log(&log_file);
     let parts = run_parts(
         &session,
         dist,
