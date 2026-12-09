@@ -1005,6 +1005,11 @@ mod tests {
         let sd: PSECURITY_DESCRIPTOR = buf.as_mut_ptr().cast();
         let ok = unsafe { windows_sys::Win32::Security::GetKernelObjectSecurity(h.as_raw(), DACL_SECURITY_INFORMATION, sd, need, &raw mut need) };
         assert_ne!(ok, 0);
+        sd_to_sddl(sd)
+    }
+
+    /// DACL part of `sd` as SDDL, in the form Windows renders it.
+    fn sd_to_sddl(sd: PSECURITY_DESCRIPTOR) -> String {
         let mut s: *mut u16 = null_mut();
         let ok = unsafe {
             windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW(
@@ -1019,6 +1024,25 @@ mod tests {
         let len = (0..).take_while(|&i| unsafe { *s.add(i) } != 0).count();
         let out = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s, len) });
         unsafe { LocalFree(s.cast()) };
+        out
+    }
+
+    /// An expected DACL SDDL in the form Windows renders it: a SID with an SDDL alias (e.g. the built-in
+    /// Administrator, RID 500, as `LA`) comes back as the alias, so round-trip the string.
+    fn normalize_sddl(sddl: &str) -> String {
+        let w = to_wide(sddl);
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let ok = unsafe {
+            windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w.as_ptr(),
+                1,
+                &raw mut sd,
+                null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "parse {sddl}");
+        let out = sd_to_sddl(sd);
+        unsafe { LocalFree(sd.cast()) };
         out
     }
 
@@ -1061,8 +1085,8 @@ mod tests {
 
         assert_eq!(stamp_root_items(&dist, &user).unwrap(), 3, "notes.txt, my-stuff and docs are unknown");
         let u = user.to_string_sid().unwrap();
-        let want_dir = format!("D:P(A;OICI;FA;;;{u})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-        let want_file = format!("D:P(A;;FA;;;{u})(A;;FA;;;SY)(A;;FA;;;BA)");
+        let want_dir = normalize_sddl(&format!("D:P(A;OICI;FA;;;{u})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        let want_file = normalize_sddl(&format!("D:P(A;;FA;;;{u})(A;;FA;;;SY)(A;;FA;;;BA)"));
         for d in ["", "branding", ".cache", ".cache\\sub"] {
             assert_eq!(dacl_sddl(&dist.join(d)), want_dir, "{d}");
         }
