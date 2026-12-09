@@ -1,34 +1,249 @@
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 
-code-sbx incorporates or links against the following third-party components
-when built from source on Windows (x86_64-pc-windows-gnu). Third-party tools
-downloaded separately at runtime (such as VSCodium [MIT], Python
-[python-build-standalone / PSF], MinGit / Git for Windows [GNU GPLv2], and
-ripgrep [MIT / Unlicense]) are never bundled in code-sbx release archives and
-remain governed by their own upstream licenses.
+code-sbx (Copyright 2026 Ihsan, FCL-1.0-ALv2) uses third-party software in two
+ways:
+
+  Part A. Components that "code-sbx.exe setup" downloads at runtime from their
+          publishers. They are NOT included in the code-sbx release zip. Each
+          download is checked against a SHA-256 value fixed in code-sbx
+          (src\download.rs) and installed into the tools\ folder.
+  Part B. Code built into code-sbx.exe.
+
+Part C notes the terms of third-party AI agent extensions that users install
+themselves.
+
+Each component remains under its own licence. For each runtime download this
+file names the component's own licence files as installed under tools\ by
+setup. The full licence text is given here only where it is short (MIT, BSD)
+or where the archive has no licence file at its top level (VSCodium).
+
+===============================================================================
+PART A. RUNTIME DOWNLOADS (not bundled)
+===============================================================================
 
 -------------------------------------------------------------------------------
-1. Rust Standard Library (std, core, alloc)
+A1. Node.js runtime, code-sbx build v24.22.3-codesbx2
 -------------------------------------------------------------------------------
-Copyright (c) The Rust Project Developers
-Licensed under the Apache License, Version 2.0 or the MIT License, at your
-option.
+What:     node.exe built from the official Node.js v24.22.3 source with one
+          upstream libuv patch (libuv commit
+          2cadaa40167050baf7c6905ac897e6fb57afb2c6, "win: fix unique named
+          pipes to work inside Windows AppContainer", src/win/pipe.c only) and
+          code-sbx icon and version strings. Not an official Node.js release;
+          not provided or endorsed by the Node.js project or the OpenJS
+          Foundation.
+Version:  v24.22.3-codesbx2 (Node.js v24.22.3)
+Licence:  MIT (Node.js), plus the licences of the dependencies bundled in
+          Node.js (listed in Node's LICENSE file). The libuv patch keeps
+          libuv's MIT licence.
+Download: https://github.com/skttr87/node-builder/releases/download/v24.22.3-codesbx2/node.exe
+          https://github.com/skttr87/node-builder/releases/download/v24.22.3-codesbx2/LICENSE
+Installed licence: tools\node\LICENSE (Node's LICENSE of the same release)
+Source:   Node.js source: https://nodejs.org/dist/v24.22.3/node-v24.22.3.tar.gz
+          Build workflow and patch: https://github.com/skttr87/node-builder
+          libuv: https://github.com/libuv/libuv
+"Node.js" is a trademark of its owners and is used only to describe the
+software.
 
 -------------------------------------------------------------------------------
-2. windows-sys (v0.59.0) and windows-targets / windows_* import crates
+A2. Microsoft WebView2 loader (NuGet package Microsoft.Web.WebView2)
 -------------------------------------------------------------------------------
-Copyright (c) Microsoft Corporation
-Licensed under the MIT License or the Apache License, Version 2.0, at your
-option.
+What:     Only build\native\x64\WebView2Loader.dll and LICENSE.txt are taken
+          from the package.
+Version:  1.0.4314.35
+Licence:  BSD-style licence of Microsoft Corporation (text below, verbatim
+          from the package's LICENSE.txt).
+Download: https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.4314.35
+Installed licence: tools\webview2\LICENSE.txt
+Source:   https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4314.35
+
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The Microsoft Edge WebView2 Runtime itself is not downloaded by code-sbx. It
+is part of Windows 11 or installed from Microsoft, and is used under
+Microsoft's terms for the Evergreen WebView2 Runtime.
 
 -------------------------------------------------------------------------------
-3. MinGW-w64 Runtime & GCC Runtime Library (x86_64-pc-windows-gnu target)
+A3. VSCodium reh-web server
 -------------------------------------------------------------------------------
+What:     The VSCodium remote-extension-host web server (win32-x64). At
+          install time code-sbx removes the bundled node.exe (code-sbx's own
+          Node.js build runs the server) and applies small patches to the
+          server's JavaScript files.
+Version:  1.143.17232
+Licence:  MIT (VSCodium; text below, verbatim from
+          https://raw.githubusercontent.com/VSCodium/vscodium/master/LICENSE).
+          The extracted server has no licence file at its top level. Its
+          bundled modules and extensions keep their own licence and
+          ThirdPartyNotices files, after setup under
+          tools\reh\node_modules\<module>\ and
+          tools\reh\extensions\<extension>\.
+Download: https://github.com/VSCodium/vscodium/releases/download/1.143.17232/vscodium-reh-web-win32-x64-1.143.17232.tar.gz
+Source:   https://github.com/VSCodium/vscodium (build scripts, MIT)
+          https://github.com/microsoft/vscode (Code - OSS source, MIT)
+
+MIT License
+
+Copyright (c) 2018-present The VSCodium contributors
+Copyright (c) 2018-present Peter Squicciarini
+Copyright (c) 2015-present Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+A4. MinGit (Git for Windows), busybox variant
+-------------------------------------------------------------------------------
+What:     The minimal Git for Windows distribution with BusyBox. code-sbx adds
+          an etc\gitconfig file and a byte-identical copy of busybox.exe named
+          sh.exe; it does not change the binaries.
+Version:  2.56.1.windows.1
+Licence:  GNU General Public License, version 2 (Git, BusyBox). Other
+          components inside MinGit keep their own licences.
+Download: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-busybox-64-bit.zip
+Installed licences: tools\git\LICENSE.txt (MinGit's own licence notes and
+          the GPLv2 text), component licences in
+          tools\git\ucrt64\share\licenses\ and tools\git\usr\share\licenses\
+Source code (GPLv2):
+          code-sbx does not distribute MinGit; setup downloads it from the
+          Git for Windows project, which publishes the corresponding source:
+          Git for Windows: release tag v2.56.1.windows.1 at
+            https://github.com/git-for-windows/git
+            (https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.1)
+          BusyBox: https://github.com/git-for-windows/busybox-w32
+            (Git for Windows' fork of https://github.com/rmyorston/busybox-w32)
+The GPLv2 text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+-------------------------------------------------------------------------------
+A5. Python (python-build-standalone)
+-------------------------------------------------------------------------------
+What:     CPython for Windows x64, "install_only_stripped" build. code-sbx
+          adds pip.ini, python3.exe hard links and its own
+          Lib\sitecustomize.py (part of code-sbx).
+Version:  3.12.16+20261124 (CPython 3.12.16, python-build-standalone 20261124)
+Licence:  Python Software Foundation License Version 2, plus the licences of
+          the bundled libraries.
+Installed licences: tools\python\LICENSE.txt holds the full Python licence
+          and the bundled libraries' licences. Its sections: the history of
+          the software; the PSF License Version 2, the BeOpen, CNRI and CWI
+          licence agreements and the Zero-Clause BSD licence for code in the
+          Python documentation; additional conditions for this Windows
+          binary build (Microsoft Distributable Code); bzip2/libbzip2; the
+          Tcl, Tk and Tix licences; and a note on the HTML Library software.
+          That file does not cover every bundled library; see the list below.
+Libraries bundled in this Python build (python-build-standalone):
+  - OpenSSL 3.5.9 (DLLs\libssl-3-x64.dll, DLLs\libcrypto-3-x64.dll):
+    Apache License 2.0. Source: https://github.com/openssl/openssl
+  - SQLite 3.54.1: public domain.
+  - zlib 1.4: zlib licence.
+  - Expat 2.9.0: MIT.
+  - mpdecimal (libmpdec) 2.5.1: BSD-2-Clause.
+  - libffi: MIT.
+  - xz / liblzma: 0BSD.
+  - bzip2: licence in tools\python\LICENSE.txt.
+  - Tcl/Tk 8.6: Tcl licence, in tools\python\tcl\tk8.6\license.terms.
+  - Microsoft C runtime: Microsoft Distributable Code terms, in
+    tools\python\LICENSE.txt.
+Build source: https://github.com/astral-sh/python-build-standalone
+          (release 20261124). Its full distributions carry the licence
+          texts of each component.
+Download: https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
+Source:   https://github.com/astral-sh/python-build-standalone
+          https://www.python.org/downloads/source/
+
+-------------------------------------------------------------------------------
+A6. ripgrep
+-------------------------------------------------------------------------------
+What:     rg.exe only.
+Version:  16.0.0
+Licence:  MIT or Unlicense (dual licensed)
+Download: https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip
+Source:   https://github.com/BurntSushi/ripgrep
+
+===============================================================================
+PART B. BUILT INTO code-sbx.exe
+===============================================================================
+
+code-sbx.exe is built for x86_64-pc-windows-gnu. Rust crates linked in (from
+Cargo.lock; the other windows_* platform crates in Cargo.lock are not linked
+for this target):
+
+  - windows-sys 0.59.0          MIT OR Apache-2.0   Copyright (c) Microsoft Corporation
+  - windows-targets 0.52.6      MIT OR Apache-2.0   Copyright (c) Microsoft Corporation
+  - windows_x86_64_gnu 0.52.6   MIT OR Apache-2.0   Copyright (c) Microsoft Corporation
+    Source: https://github.com/microsoft/windows-rs
+
+  - Rust standard library (std, core, alloc)
+                                MIT OR Apache-2.0   Copyright (c) The Rust Project Contributors
+    Source: https://github.com/rust-lang/rust
+
+These crates are dual licensed; code-sbx uses them under the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the "Software"),
+  to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
+
+The Apache License, Version 2.0 alternative is available at
+https://www.apache.org/licenses/LICENSE-2.0
+
+MinGW-w64 runtime and GCC runtime library (x86_64-pc-windows-gnu target):
 MinGW-w64 runtime headers and libraries are licensed under the Zope Public
-License (ZPL) 2.1, MIT, and BSD-style licenses.
-
-Statically linked GCC runtime support libraries (libgcc / libstdc++ runtime
-components, if linked) are used under the terms of the GCC Runtime Library
+License (ZPL) 2.1, MIT, and BSD-style licenses. Statically linked GCC runtime
+support libraries (if linked) are used under the GCC Runtime Library
 Exception, Version 3.1:
 
   GCC RUNTIME LIBRARY EXCEPTION (Version 3.1, 31 March 2009)
@@ -40,3 +255,26 @@ Exception, Version 3.1:
   Target Code formed by combining the Runtime Library with Independent Modules,
   even if such propagation would otherwise violate the terms of GPLv3, provided
   that all Target Code was generated by Eligible Compilation Processes.
+
+===============================================================================
+PART C. THIRD-PARTY TERMS: AI AGENT EXTENSIONS
+===============================================================================
+
+code-sbx installs no extensions. The AI agent extensions that code-sbx
+supports, Claude Code (anthropic.claude-code, by Anthropic) and Antigravity
+(Google.google-antigravity, by Google, including its Gemini models), are
+installed by the user from Open VSX and are used under their vendors' own
+terms, with the user's own accounts. code-sbx does not modify these
+extensions, does not bypass their sign-in, and does not proxy, pool or resell
+their credentials or usage. Open VSX's terms of use apply to installing them.
+
+Open questions (not answered by our research so far):
+  - Whether code-sbx adding its local webview origin to the Content Security
+    Policy (frame-ancestors) header of Antigravity's local web pages raises
+    any issue under the Antigravity terms (https://antigravity.google/terms).
+    To be checked with counsel.
+  - The effective date of the current Antigravity terms (section 6) could
+    not be verified.
+
+Nothing in this part is legal advice. Check the vendors' current terms
+yourself before you use their extensions.

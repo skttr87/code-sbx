@@ -60,6 +60,7 @@ fn m009_staged_copies_refuse_every_subcommand_except_the_in_sandbox_ones() {
             vec!["self-test"],
             vec!["check-boundary"],
             vec!["audit"],
+            vec!["log"],
             vec!["--accept-host-changes"],
             vec!["typo"],
         ] {
@@ -86,6 +87,36 @@ fn m009_staged_copies_refuse_every_subcommand_except_the_in_sandbox_ones() {
     let (code, out, _) = run(&root_exe, &["about"]);
     assert_eq!(code, 0);
     assert!(out.contains("code-sbx"), "{out}");
+}
+
+/// M011 Step 4: `code-sbx log` lists the logs and prints the end of security.log (`--all`: all of it),
+/// read-only, with or without a session; it is in `--help`.
+#[test]
+fn m011_log_command_prints_the_log_places_and_the_end_of_security_log() {
+    let s = Scratch::new("m011-log");
+    let dist = s.0.join("dist");
+    let data = dist.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let exe = dist.join("code-sbx.exe");
+    std::fs::copy(BIN, &exe).unwrap();
+
+    let (code, out, _) = run(&exe, &["log"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("security.log") && out.contains("does not exist yet"), "{out}");
+    assert!(!data.join("security.log").exists(), "the command never creates a log");
+
+    let text: String = (1..=50).map(|i| format!("event {i:02}\n")).collect();
+    std::fs::write(data.join("security.log"), &text).unwrap();
+    let (code, out, _) = run(&exe, &["log"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("event 11") && out.contains("event 50") && !out.contains("event 10"), "{out}");
+    let (code, out, _) = run(&exe, &["log", "--all"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("event 01") && out.contains("event 50"), "{out}");
+    assert_eq!(std::fs::read_to_string(data.join("security.log")).unwrap(), text);
+
+    let (_, help, _) = run(&exe, &["--help"]);
+    assert!(help.contains("log [--all]"), "{help}");
 }
 
 fn u16_at(b: &[u8], o: usize) -> usize {

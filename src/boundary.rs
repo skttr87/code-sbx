@@ -390,8 +390,9 @@ pub fn run_audit(dist_root: &Path, clear: bool) -> i32 {
     if lines.is_empty() {
         println!("audit: no boundary events recorded.");
     } else {
+        // sandbox-data\boundary-audit.log is sandbox-writable: no terminal escapes or bidi tricks on the host console
         for line in lines {
-            println!("{line}");
+            println!("{}", crate::console_safe(&line));
         }
     }
     0

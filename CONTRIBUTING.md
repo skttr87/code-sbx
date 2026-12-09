@@ -1,20 +1,39 @@
-# Contributing to `code-sbx`
+# Contributing to code-sbx
 
-Thank you for your interest in contributing to `code-sbx`!
+Thank you for your interest in code-sbx.
 
-## Licence & Inbound = Outbound (Apache-2.0 §5)
+## Licence and contributions
 
-`code-sbx` is licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2); see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Under **Section 5 of the Apache License, Version 2.0**, any Contribution intentionally submitted for inclusion in the Work by you to the Licensor shall be under the terms and conditions of the Apache License, Version 2.0, without any additional terms or conditions.
+- **Issues and bug reports are welcome now.**
+- **Code contributions** will be accepted once a contributor agreement is published, before the public release. Until then, please do not open pull requests with code.
 
-## Feedback License (Issues, Discussions & Snippets)
+## Build and verify
 
-By submitting bug reports, feature requests, comments, or code snippets in issues or discussions, you grant the project maintainer (Ihsan) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, reproduce, modify, and incorporate that feedback into `code-sbx` under the Apache License, Version 2.0.
+- Windows 10 or 11 x64.
+- Rust 1.100.1 with the **x86_64-pc-windows-gnu** toolchain. The build links `code-sbx.exe` with `rust-lld` through the gnu driver and a gnu resource object (see `build.rs`), so an msvc toolchain does not work. In this repository the pinned toolchain lives in `.toolchain\`, and the scripts set `RUSTUP_HOME`, `CARGO_HOME` and `TEMP`/`TMP` to folders inside the project.
+- Python only for the packaging scripts, from the project's own virtual environment (`.venv\Scripts\python.exe`).
 
-## Guidelines
+Verify before you submit:
 
-- Keep `LICENSE` verbatim and preserve `NOTICE` and `THIRD_PARTY_NOTICES.txt` attributions.
-- Do not bundle third-party binaries or add auto-installed extensions.
-- Do not make absolute or unqualified security claims in code comments, CLI help text, or documentation.
-- Run `code-sbx.exe self-test` and `cargo test --offline` before submitting changes.
+```powershell
+powershell -NoProfile -File .\scripts\verify.ps1          # check + library tests (default, -Lib)
+powershell -NoProfile -File .\scripts\verify.ps1 -Test m009_final_review   # one integration test file
+powershell -NoProfile -File .\scripts\verify.ps1 -Full    # check + all tests + clippy
+.\.venv\Scripts\python.exe scripts\package.py             # release package and compliance guard
+```
+
+Some tests create a real sandbox session on the host; run them with no other code-sbx session open. `package.py` must print `OK`.
+
+## Rules for changes
+
+- Keep `LICENSE` verbatim and keep the `NOTICE` and `THIRD_PARTY_NOTICES.txt` attributions.
+- Do not bundle third-party binaries in the release; upstream components are downloaded at runtime and pinned by SHA-256. A new pin needs a matching entry in `THIRD_PARTY_NOTICES.txt`.
+- Do not add extensions that are installed automatically.
+- **No absolute security claims** in documentation, code comments or CLI text. Write "designed to", "blocks ... in our tests" or "best effort", and name only the Windows builds that were actually tested. `package.py` rejects every phrase in its claims list (`FORBIDDEN_CLAIMS_RE` in `scripts\package.py`).
+- Do not put personal data (e-mail addresses, user names, real host paths) in code, tests, logs or docs; use placeholders such as `C:\Users\<you>`.
+
+## Reporting security problems
+
+Do not open a public issue for a vulnerability; see [SECURITY.md](SECURITY.md).

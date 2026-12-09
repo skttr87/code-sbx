@@ -1,63 +1,105 @@
-# Security Policy
+# Security
 
-> **DISCLAIMER:** Best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
+> **Disclaimer:** best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
+
+code-sbx is designed to reduce the harm that code run by AI agents, extensions, build tools or untrusted repositories can do to your PC, your files, your sign-ins and your local network. It uses standard Windows user-mode features. It is not a virtual machine and does not use a kernel driver. Bugs in Windows or in code-sbx can weaken it. The statements below describe the design and what we observed in our tests, not a promise.
 
 ---
 
-## 1. Threat Model (Tier-2-Only Mode)
+## 1. What is isolated, and how
 
-`code-sbx` is designed to reduce the risk of accidental or untrusted command execution reaching your host profile and credentials:
+Everything that runs "inside" (the VSCodium IDE server on code-sbx's own Node.js, its extension host, terminals, agents, Git, Python and any program they start) runs under these layers:
 
-| Layer | What it IS | What it is NOT |
+- **AppContainer + restricted token.** Every process inside runs in the per-user AppContainer `CodeSbx.Cmd` with the `internetClient` capability only, under a token where your logon SID is deny-only. Access to your files, registry keys and objects is designed to be limited to what code-sbx grants explicitly: the workspace, the sandbox home and read access to `tools\`.
+- **One job object.** All processes inside belong to one Windows job. Closing the window (or the end of the session) ends every one of them. The job also sets UI limits (no reading of the clipboard, no global atoms, no changing system or display settings, no switching desktops, no logoff or shutdown, no use of window handles from outside the job) and a hard-error mode so that crashes inside are meant not to show dialogs on your desktop.
+- **Own desktop.** Programs inside run on a separate desktop in a non-interactive window station, not on your desktop. Their windows are invisible to you, and code-sbx asks stray visible windows there to close after a few seconds (logged).
+- **Launch self-test.** Before each session, code-sbx checks from inside the sandbox that opening your window station and desktop (`WinSta0\Default`), reading the clipboard, and reading a test file outside the sandbox all fail. If one of them works, code-sbx refuses to start.
+- **Project on its own drive letter.** Your project folder is mapped to a drive letter for the session: the last one used if free, else `X:`, else the first free letter from `Z:` down to `D:`. The IDE opens it as the root.
+- **Network.** Internet access is allowed (directly, no company proxy). Connections to private and LAN addresses are blocked, and loopback is allowed only to ports owned by the sandbox, in our tests. The IDE window talks to the IDE server only through a bridge that checks a per-session token on every request.
+- **IDE window.** The IDE is shown in code-sbx's own WebView2 window on your desktop. That window runs on the host but is designed to treat the IDE as an untrusted web page: no remote debugging port, DevTools and the built-in context menu off, downloads and file pickers blocked, permission requests denied, external links sent to your browser only after you confirm.
+- **Clipboard.** Programs and scripts inside cannot read the clipboard on their own. Text you paste (Ctrl+V), or a right-click paste in the terminal, reaches them.
+- **Host-only data.** The `data\` folder (except `data\sandbox-home\`) gets permissions that exclude the sandbox. Logs, the session state and crash-recovery files live there.
+- **Updates.** code-sbx downloads only pinned component versions and checks each against a fixed SHA-256 value. Core components change only through a release Ihsan approved. Extension update checks, automatic extension updates and telemetry are set off in the IDE settings at every IDE start; there is no switch to turn them on yet.
+
+The host changes of a session (the drive letter, its Explorer label and icon in HKCU, the window-station access entry) are undone when the window closes, and recorded so that crash recovery can undo them later. The permission changes on the code-sbx folder and on `workspace\` are kept; they are part of the install.
+
+---
+
+## 2. What is NOT protected (known limits)
+
+- **What is visible inside:**
+  - the host path of the workspace (Git and other tools that resolve real paths show it instead of the drive letter);
+  - the host path of the sandbox home (in the terminal and the UI), which reveals where code-sbx is installed and can contain your Windows user name (for example `C:\Users\<you>\...`);
+  - your user name and the computer name;
+  - session details: the MachineGuid, parts of your HKCU registry (including recent documents), the last-input time, system parameters including the wallpaper path, and listings of `System32` and `Program Files`.
+- **The workspace is fully writable.** Everything inside can read, change and delete your project. Use Git and backups.
+- **System message boxes.** Code inside can make Windows show a system message box on your desktop. code-sbx warns (badge and banner) and logs it. A few crash cases can still show a box; a program that causes boxes repeatedly may be ended.
+- **After a crash (L6).** If code-sbx itself is killed or crashes (it does not run its teardown on a crash), the drive letter, the window-station access entry and other session leftovers stay until you run `code-sbx.exe cleanup-host` or start code-sbx again. Run `cleanup-host` after any crash.
+- **Links reach the LAN after you confirm (L8).** A link opened from inside goes to your normal browser only after you confirm it in a dialog. code-sbx checks the address but does not resolve host names, so a confirmed link to an intranet name opens in your browser and can reach your local network. Read the address before you confirm.
+- **Paste (M2).** A right-click paste hands your clipboard text to the IDE page, and code inside could read it. Do not right-click in code-sbx while a secret is on your clipboard.
+- **No company proxy for agents yet.** Setup follows the Windows proxy setting for its downloads, but agents and tools inside need a direct internet connection.
+- **No offline mode.** The internet is always reachable inside, and extension galleries are contacted from inside.
+- **No CPU, disk or bandwidth limits.** The memory limits (section 3) count committed memory of everything inside together, including the IDE server.
+- **One sandbox identity per Windows account.** All code-sbx folders under one Windows account share the same AppContainer identity (`CodeSbx.Cmd`). Do not run two installs for different trust levels on one account.
+- **Before the first start.** A freshly unzipped folder keeps the permissions of its parent folder until code-sbx first starts (on a shared PC, other users may be able to change it). Unzip into a folder you own and start code-sbx once right away.
+- **Unsigned exe.** code-sbx.exe is not code-signed yet; Windows SmartScreen may warn.
+- **Patched IDE server.** After the hash check, setup applies small compatibility patches to the IDE server's JavaScript files.
+- **Headed browsers.** Only headless Chromium without its own sandbox works inside (for example Playwright's default headless shell). Headed browsers, full Chrome and Firefox fail to start. A browser inside runs without Chromium's own sandbox, so only code-sbx's isolation applies to it.
+- **cmd by full path.** Inside, `cmd.exe` can crash when it applies a redirection while its output is not a pipe. code-sbx's cmd shim fixes this for callers that find cmd by name or through `COMSPEC`. Programs that start `C:\Windows\System32\cmd.exe` by its full path bypass the shim and can still crash.
+- **Links not caught.** Some ways of opening links from inside do not reach the link dialog; those links do not open.
+- **Inspection.** Some IDE traffic and panel mappings are not inspected or cleaned up during a session.
+- **The IDE server.** If it stops, the window shows a message and the session ends.
+- **Sign-ins.** Sign-ins that need a localhost callback do not work; the paste-code flow works. Token refresh after expiry is untested. Sign-in tokens are stored as plain files in `data\sandbox-home\`: do not sync it to cloud storage and run `logout` before passing the folder on.
+- **Windows Credential Manager** cannot be written inside; tools must use file-based credential storage.
+- **Agents.** Antigravity's built-in command runner does not work inside; its agent uses code-sbx's `sbx-shell` tool, which depends on Antigravity's current configuration files (a vendor update could change this).
+- **Tools with limits inside:** Git over SSH (use HTTPS), `git clone file:///X:/...`, `cmd /c <full path>.exe`, `where`, `dir` on `C:\Windows\...`; GUI programs are invisible; Java, MSBuild, Docker CLI and WSL are untested.
+- **The IDE window and code-sbx run on the host.** They handle data from the sandbox and are part of what you trust.
+- **What you allow.** Workspace trust, extensions you install, sign-ins you give the agents, and links you confirm are your decisions. The agent rules (`agent-rules.md`) and the boundary hook are guidance for the agents, not enforcement; the sandbox is the enforcement.
+- **Untested so far:** a standard (non-admin) user, long or non-ASCII install paths, ReFS, network drives, sleep/resume, high DPI, interaction with antivirus software, Windows 10.
+
+---
+
+## 3. Resource limits and warnings
+
+All programs inside share one set of limits (`[limits]` in `sandbox.toml`; put your changes in `sandbox.local.toml`). Memory values are MB or a percentage of the PC's memory in quotes; 0 turns a limit off.
+
+| Key | Default | Effect |
 | :--- | :--- | :--- |
-| **Tier 1** (VSCodium UI) | **Guard rail & launcher**: runs VSCodium with a sanitized environment (`env_block`), Workspace Trust enabled, `task.allowAutomaticTasks = "off"`, `core.hooksPath` locked to an empty read-only directory, and the `check-boundary` hook. | **Not an OS security boundary.** Tier 1 runs under your standard user token and can read user-accessible host files, DPAPI keys, or network endpoints if an in-process extension or unsandboxed host action accesses them directly. |
-| **Tier 2** (`CodeSbx.Cmd` AppContainer) | **The real OS security boundary** for shell, build, Python, Git, and agent commands spawned through `sandbox-shell.exe` and `sandbox-bash.exe`. Uses Windows AppContainer (`CodeSbx.Cmd`), `CommandJob` UI limits (`UILIMIT_READCLIPBOARD`, `UILIMIT_WRITECLIPBOARD`, `UILIMIT_GLOBALATOMS`), `ParentJob` (`KILL_ON_JOB_CLOSE`), Low Mandatory Integrity on `workspace\` and `sandbox-data\`, and `PrivateHost` DACLs on `data\` (omitting `CodeSbx.Cmd` and `ALL APPLICATION PACKAGES`). | Not a virtual machine or hypervisor; OS kernel or AppContainer escapes are out of scope. |
+| `memory_warn` | `"20%"`, at least 2560 MB | Banner in the window and a line in `data\security.log` (at most every 10 minutes). Nothing is stopped. |
+| `memory_max` | `"50%"`, at least 4096 MB | A program inside that asks for more memory gets an out-of-memory error. |
+| `processes_warn` | `150` | Banner and log line when this many processes run inside at once. |
+| `processes_max` | `500` (minimum 64) | A new program inside cannot start while this many run. |
 
-### Known Tier-2 -> Tier-1 Escalation Paths
-- **Trusting a workspace:** Trusting a folder in VSCodium permits Tier-1 extensions and editor features to execute files inside `dist\workspace\` (e.g., `.venv\Scripts\python.exe`).
-- **Untrusted `.git/config`:** Opening a cloned repository in Tier 1 can expose Tier-1 Git UI integrations to repository-local `.git/config` settings (such as `fsmonitor` or custom helpers). Inspect untrusted repositories before trusting or opening them.
-- **In-process tools:** Tools that run in-process inside Tier 1 (or bypass the sandboxed terminal shims) are not redirected into Tier 2.
-
----
-
-## 2. 3-Layer Project Boundary Guard Scope
-
-The Project Boundary Guard (`check-boundary`, `shim.rs`, and OS ACLs) operates as three complementary layers:
-1. **Advisory rules (`agent-rules.md`):** Instructs AI assistants to stay inside the active project folder. Advisory only—not an enforcement mechanism.
-2. **Pre-tool hook (`code-sbx.exe check-boundary`):** Inspects `PreToolUse` / `BeforeTool` JSON payloads and blocks/logs out-of-project file paths to `sandbox-data\boundary-audit.log`.
-3. **Shim & OS AppContainer ACLs:** Shims clamp `CWD` inside `dist\workspace\`, reject escaping reparse points/junctions (`FILE_FLAG_OPEN_REPARSE_POINT`), and execute commands inside `CodeSbx.Cmd` where NTFS/ReFS ACLs deny read/write access to `dist\data\` and host user directories.
-
-This is a user-mode + NTFS/ReFS ACL boundary, **not** a kernel filesystem minifilter or syscall driver.
+An invalid value gives a warning and the default. The settings, warnings and a usage line every 5 minutes are written to `data\security.log`.
 
 ---
 
-## 3. Plaintext Token Warning (`dist\data\`)
+## 4. Logs
 
-`dist\data\` stores unencrypted session tokens and editor state (for example, `.claude\.credentials.json`).
-- **Do not** sync `dist\data\` to cloud storage (OneDrive, Google Drive, Dropbox).
-- **Do not** leave `dist\data\` on unencrypted removable USB drives.
-- Run `code-sbx.exe logout` to wipe `dist\data\` credentials before moving or discarding a portable installation.
+`code-sbx.exe log` shows where the logs are, their sizes, what they hold and never hold, and the last 40 lines of `data\security.log` (`--all`: the whole file). It only reads.
 
----
+| File | Holds |
+| :--- | :--- |
+| `data\security.log` (+ `.1`, 8 MiB each) | Watcher start/stop; system message boxes on your desktop (for a box blamed on a sandbox program: its name, process ID and up to 200 characters of the box text); hidden windows closed (program name, process ID, window class; never the title); repeat-offender actions; limit settings, warnings and usage (no program names). |
+| `data\ide-net.log` (+ `.1`) | IDE window, bridge and tunnel decisions: method, host, port, path without query, byte counts; link and paste requests (host name only). Emptied at each launch. |
+| `data\host-changes.log` | The AppContainer profile, window-station access entry and drive letter code-sbx set up. |
+| `data\boundary-audit.log` | Paths the boundary hook refused or warned about (`code-sbx.exe audit`). |
+| `data\sandbox-home\code-sbx\mcp-shell.log` | Commands Antigravity's agent ran through `sbx-shell` (command text and folder cut at 300 characters, exit code, duration, output sizes; never the output). Programs inside can change this file. |
 
-## 4. Shared Responsibility Boundary
-
-You remain responsible for:
-- Reviewing untrusted repositories before granting Workspace Trust.
-- Any third-party extensions you install via Open VSX.
-- Any drop-in binaries placed in `dist\tools\`, custom `sandbox.local.toml` / `[env]` overrides, or modified forks.
-- Reviewing AI-generated code and commands (`agent-rules.md` is advisory only).
+The logs never hold file contents, command output, passwords, sign-in tokens, cookies, URL queries or request bodies. Exception: `mcp-shell.log` keeps a command as the agent wrote it, so a secret typed into a command line ends up there. The logs stay on your PC; code-sbx sends them nowhere. You can delete them while code-sbx is closed.
 
 ---
 
-## 5. System Requirements & Supported Windows Builds
+## 5. Tested Windows builds
 
-- **Filesystem:** **NTFS** or **ReFS** (`FILE_PERSISTENT_ACLS` required). `code-sbx` fails closed on FAT32/exFAT volumes.
-- **Operating System:** Windows 10 (1809+) and Windows 11 x64 (tested on **Windows 11 24H2, Build 26100**).
-- **Privileges:** Standard non-admin user account (no Administrator elevation required).
+- Tested: Windows 11 IoT Enterprise LTSC 2024 (24H2, build 26100), x64, on one PC with an administrator-capable account.
+- Pending: a second-machine test in a virtual machine (standard user, clean Windows).
+- Windows 10 and other Windows 11 builds: designed for, not tested yet.
+- Filesystem: NTFS (persistent ACLs) is required; code-sbx refuses FAT32 and exFAT. ReFS is untested.
+- Designed to need no administrator rights; a standard-user test is pending.
 
 ---
 
-## 6. Reporting a Vulnerability
+## 6. Reporting a vulnerability
 
-Please report suspected security vulnerabilities privately to the maintainer (**Ihsan**) via GitHub Security Advisories (or direct maintainer contact) rather than opening a public issue. Include steps to reproduce, the Windows build number (`winver`), and `code-sbx.exe self-test` output if applicable.
+Until the public release, report suspected vulnerabilities directly and privately to Ihsan, not in a shared chat. A public reporting channel will be added before the public release. Include the steps to reproduce, the Windows build (`winver`), and the output of `code-sbx.exe self-test --isolation` if it applies. Please leave out personal data such as user names and paths from your PC, or replace them with placeholders.

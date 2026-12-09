@@ -4,71 +4,149 @@
   <img src="branding/icon.svg" width="80" height="80" alt="code-sbx icon" />
 </p>
 
-**Windows sandbox launcher and portable workspace manager for VSCodium.**  
-Created by Ihsan · Licensed under the [Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2)](LICENSE).
+**A portable Windows sandbox for AI coding agents. They work on your project in VSCodium; the sandbox is designed to keep your other files, sign-ins and local network out of their reach. No admin rights needed.**
+Created by Ihsan. Licensed under the [Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2)](LICENSE).
 
-> **DISCLAIMER:** Best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
+> **Disclaimer:** best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
 
 ---
 
-## Quick Start
+## What code-sbx is
 
-1. **First-time setup** (downloads and SHA-256-verifies VSCodium, CPython 3.12, MinGit, and ripgrep from upstream):
+code-sbx runs a VSCodium IDE server and everything started from it (terminals, extensions, AI agents such as Claude Code and Antigravity, Git, Python, build tools) inside a Windows sandbox. You see the IDE in code-sbx's own window on your desktop.
+
+The sandbox uses standard Windows features (AppContainer, a restricted token, a job object and a separate desktop). Your project appears inside as its own drive letter (normally `X:`). [SECURITY.md](SECURITY.md) explains what is isolated and what is not.
+
+code-sbx runs from the folder you unpack it into. It is not fully self-contained: it registers a per-user AppContainer profile in your registry and sets permissions on its own folder (`cleanup-host --profile` removes the profile).
+
+## Requirements
+
+- Windows 10 or 11 x64: designed for both; tested so far only on Windows 11 IoT Enterprise LTSC 2024 (24H2, build 26100).
+- Designed to need no administrator rights; tested so far with an administrator-capable account. A standard-user test is pending.
+- The Microsoft Edge WebView2 Runtime (included in Windows 11; on Windows 10 install it from Microsoft if code-sbx says it is missing).
+- Internet: setup follows the Windows proxy setting for its downloads. The agents and tools inside need a direct internet connection; company proxies are not supported for them yet.
+- code-sbx.exe is not code-signed yet, so Windows SmartScreen may warn on the first run.
+
+## Where to install
+
+Unpack the release zip into a folder you own on a local NTFS drive, for example `D:\code-sbx`.
+
+- Not the root of a drive (`D:\` is refused).
+- Not a network drive, not a OneDrive-synced folder, not `Program Files` (untested or fails).
+- FAT32 and exFAT drives are refused. ReFS is untested.
+- Start code-sbx once right after unzipping (setup does this): until then the folder keeps the permissions of its parent folder.
+
+## First start
+
+1. Open PowerShell in the code-sbx folder and run:
    ```powershell
    .\code-sbx.exe setup
    ```
-   Pass `--accept-host-changes` to consent non-interactively to registering the per-user `CodeSbx.Cmd` AppContainer profile in `HKCU` (logged in `data\host-changes.log`, reversible via `cleanup-host`).
-2. **Launch VSCodium with a workspace folder** (under `workspace\`):
-   ```powershell
-   .\code-sbx.exe my-project
-   ```
-3. **Verify the sandbox**:
-   ```powershell
-   .\code-sbx.exe self-test
-   ```
-4. **Sign out / clean up**:
-   - Wipe portable session data (`dist\data\`): `.\code-sbx.exe logout`
-   - Remove the `HKCU` AppContainer profile: `.\code-sbx.exe cleanup-host`
+2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it.
 
----
+   Each session also changes the host for its duration: a drive letter for your project with an Explorer label and icon (in HKCU), and an access entry on a Windows window station. These are undone when the window closes, or by `cleanup-host` after a crash.
+3. Setup then downloads six components (plus Node's licence file) from their publishers, checks each file against a SHA-256 value fixed in code-sbx, and installs them into `tools\`:
+   - the VSCodium reh-web IDE server (after the hash check, code-sbx applies small compatibility patches to it),
+   - Node.js (a code-sbx build of Node.js with one libuv fix; not an official Node.js release) and its licence file,
+   - the Microsoft WebView2 loader,
+   - MinGit (Git for Windows, busybox variant),
+   - Python (python-build-standalone),
+   - ripgrep.
 
-## Threat Model Summary (Tier-2-Only Mode)
+   None of these is included in the code-sbx zip. Their versions, licences and sources are listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
-`code-sbx` separates the editor UI from command execution:
+   `setup --cache-dir <folder>`: files in that folder are used when they are present under their exact pinned file names; anything missing is downloaded. A file with the wrong hash is an error.
 
-| Layer | What it IS | What it is NOT |
-| :--- | :--- | :--- |
-| **Tier 1** (VSCodium UI) | Runs with a sanitized environment block, Workspace Trust enabled, `task.allowAutomaticTasks = "off"`, `core.hooksPath` locked to an empty directory, and the `check-boundary` hook. | **Not an OS sandbox.** VSCodium and in-process extensions/tools run under your normal user token and can read user-accessible files if invoked directly. |
-| **Tier 2** (`CodeSbx.Cmd` AppContainer) | **The real OS security boundary** for terminal shells (`sandbox-shell.exe`, `sandbox-bash.exe`), build tools, Python, Git, and agent shell commands. Enforces AppContainer SID isolation, Low Mandatory Integrity on `workspace\` / `sandbox-data\`, `PrivateHost` ACLs on `data\`, and `CommandJob` clipboard/UI limits. | Not a virtual machine or kernel hypervisor; kernel or AppContainer escapes are out of scope. |
+## Your projects
 
-See [SECURITY.md](SECURITY.md) for full details.
+- Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and links or junctions that point outside `workspace\`, are refused.
+- For an existing project, **copy** it (or `git clone` it) into `workspace\<name>`, then run `.\code-sbx.exe open <name>`.
+- Do not move a project there with cut and paste on the same drive: a moved folder keeps its old permissions, and the sandbox may not be able to use it.
+- The project appears as drive `X:` (or the next free letter). You also see that drive in Explorer during the session.
+- Everything inside can read, change and delete the project. Use Git and backups.
 
----
+## Daily use
 
-## Important Security & Data Warnings
+| Command | What it does |
+| :--- | :--- |
+| `.\code-sbx.exe` or `.\code-sbx.exe open [name]` | Starts the IDE in the sandbox and opens its window. `name` is a project folder in `workspace\` (default: the last one used, else `workspace\` itself). Closing the window ends every program inside and undoes the host changes of the session. |
+| `.\code-sbx.exe shell [--workspace <path>]` | A PowerShell 5.1 console inside the sandbox. `exit` or Ctrl+C ends it. |
+| `.\code-sbx.exe log [--all]` | Shows where the logs are, their sizes, what they hold, and the last 40 lines of `data\security.log` (`--all`: the whole file). |
+| `.\code-sbx.exe self-test` | Runs the checks that need no sandbox session (`--host` adds a reversible HKCU test). |
+| `.\code-sbx.exe self-test --isolation` | Starts a short sandbox session, runs the isolation and IDE checks, and prints a report. Exit code 0 means every item passed. |
+| `.\code-sbx.exe cleanup-host [--dry-run] [--profile] [--workspace <path>]` | Removes what a crashed session left behind (window-station access entry, stale drive letter and label). `--dry-run` only reports. `--profile` also removes the AppContainer profile and `host-changes.log`. Nothing is removed while a session runs. |
+| `.\code-sbx.exe logout [--host-credentials]` | Deletes a fixed list of sign-in files in the sandbox: the Claude and Gemini/Antigravity tokens and the IDE's stored state and secret files. Other tokens (for example gh, npm or Git credentials) stay. `--host-credentials` also lists your host Credential Manager entries for VSCodium, VS Code and Antigravity and asks for each one before deleting it. |
+| `.\code-sbx.exe audit [--clear]` | Prints (or clears) the boundary hook log. The agent rules and the boundary hook are guidance for the agents, not enforcement; the sandbox is the enforcement. |
+| `.\code-sbx.exe about` | Version, licence and disclaimer. |
+| `.\code-sbx.exe help` | All commands and options. |
 
-- **Trusting a workspace:** VSCodium's Workspace Trust is enabled by default. **Trusting a workspace lets Tier-1 tools execute code inside it** (for example, `.venv\Scripts\python.exe`, tasks, or workspace extensions). Only trust repositories you intend to run.
-- **Plaintext tokens in `dist\data\`:** Session credentials and settings stored under `dist\data\` (such as `.claude\.credentials.json` or editor state) are stored unencrypted on disk. **Do not sync `dist\data\` to cloud drives** or leave it on unencrypted USB sticks. Run `.\code-sbx.exe logout` before moving or discarding a portable drive.
-- **Shared Responsibility boundary:** `agent-rules.md` is advisory-only guidance for AI assistants, not an enforcement boundary; AI-generated output and commands must be reviewed by you. User-added extensions, drop-in tools placed in `dist\tools\`, custom `sandbox.local.toml` / `[env]` overrides, and modified forks run at your sole risk.
+`--accept-host-changes` works with `open`, `shell`, `setup` and `self-test --isolation` and gives the one-time HKCU consent without a prompt.
 
----
+Every start runs crash recovery and a launch self-test first. The self-test checks from inside the sandbox that opening your window station and desktop, reading the clipboard, and reading a test file outside the sandbox all fail. If one of them works, code-sbx does not start.
 
-## Privacy & Telemetry
+**After a crash** (power loss, a killed process): run `.\code-sbx.exe cleanup-host` once. The next normal start also repairs the leftovers it can find.
 
-`code-sbx` **collects no data**. Telemetry and crash reporting are disabled in seeded editor configuration, and the updater/downloader performs no analytics or tracking.
+**Agent sign-ins** use the paste-code flow: the sign-in page opens in your normal browser (code-sbx asks first), and you paste the code back into the IDE.
 
----
+## Folders and logs
 
-## Fork & Branding Policy (FCL-1.0-ALv2)
+All paths are inside the code-sbx folder:
 
-The name `code-sbx`, its logo/icon, and the `Ihsan` branding are not licensed under FCL-1.0-ALv2. As far as the licence permits, redistributed modified builds must replace `product_name`, `company_name`, and `icon.ico` in `branding\brand.toml` (and rebuild) so they are not represented as official releases.
+- `workspace\`: your projects. Programs inside can read, change and delete everything here.
+- `data\sandbox-home\`: the sandbox's own home (IDE settings, extensions, agent sign-ins and caches). Sign-in tokens are stored here as plain files; do not sync this folder to cloud storage, and run `logout` before you pass the folder on.
+- the rest of `data\`: host-only files of code-sbx (logs, last workspace). Their permissions are set so that the sandbox cannot read them.
+- `tools\`: the installed components (read-only for the sandbox).
+- `.cache\`: the downloaded archives (kept, so setup can reinstall without downloading).
+- `sandbox-data\`: from an older layout; the sandbox can write here.
+- `branding\`: icon and brand files.
+- `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
 
----
+Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions, emptied at each launch), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 
-## Non-Affiliation & Upstream Components
+## Updates
 
-`code-sbx` is an independent project and is not affiliated with or endorsed by Microsoft, Anthropic, Google, or the VSCodium project.
+- code-sbx does not update itself or its components from upstream. The core (code-sbx and the pinned downloads) changes only through a new code-sbx release that Ihsan approved, with new pinned SHA-256 values.
+- Extension update checks, automatic extension updates and telemetry are set off in the IDE settings at every IDE start. There is no switch to turn them on yet.
+- code-sbx itself sends no usage data.
 
-- `code-sbx` ships **zero** third-party extensions (`dist\data\extensions\` starts empty) and leaves VSCodium's stock **Open VSX** configuration intact. Any extensions you install are governed by their publishers' own terms.
-- Runtime components (**VSCodium** [MIT], **python-build-standalone** [PSF], **MinGit / Git for Windows** [GNU GPLv2], and **ripgrep** [MIT / Unlicense]) are downloaded at runtime from upstream and verified by pinned SHA-256 checksums—never bundled in `code-sbx` release archives.
-- Any AI models or third-party services you connect to remain governed by their respective upstream licences and terms.
+## Known limits
+
+code-sbx is a best-effort sandbox. These limits are known today (details in [SECURITY.md](SECURITY.md)):
+
+- Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
+- A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
+- Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
+- Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
+- There is no support for company proxies for the agents yet; they need a direct internet connection.
+- Browsers inside: only headless Chromium (for example Playwright's default) works. Headed browsers, full Chrome and Firefox fail to start.
+- Windows programs with a window (GUI programs) started inside are invisible, and code-sbx asks their windows to close after a few seconds.
+- Tools that start `C:\Windows\System32\cmd.exe` by its full path (instead of `cmd`) can crash when cmd redirects output; code-sbx's cmd shim only helps callers that find cmd by name or through `COMSPEC`.
+- `cmd /c <full path>.exe`, `where`, and `dir` on `C:\Windows\...` fail inside; bare names, PowerShell and `X:\` paths work.
+- Git over SSH does not work (use HTTPS); `git clone file:///X:/...` fails (use a plain path).
+- Git and some other tools show the host path of the workspace instead of `X:\`.
+- Windows Credential Manager cannot be used inside; tools must store sign-ins in files.
+- Sign-ins that need a localhost callback do not work; the paste-code flow does. Token refresh after expiry is untested.
+- If the IDE server stops, the window shows a message and the session ends (no automatic restart).
+- Antigravity's built-in command runner does not work inside; code-sbx gives its agent the `sbx-shell` tool instead. A vendor update could change this.
+- The WebView2 right-click menu and DevTools are off. In extension panels, paste with Ctrl+V; paste from their own right-click menus is blocked. The editor's context-menu Paste is blocked too.
+- File downloads and file pickers of the browser view are blocked; "Show Local" in Open Folder does not work.
+- Java, MSBuild, Docker CLI and WSL are untested inside.
+- Crash recovery: if code-sbx itself crashes, run `cleanup-host` (see above).
+
+## Licence
+
+code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2). In plain words:
+
+- You may use, copy and change code-sbx for free, including at work, inside your company.
+- You may not use it to offer a competing commercial product or service (one that substitutes for code-sbx or offers the same or similar functionality).
+- Two years after each version is released, that version also becomes available under the Apache License 2.0.
+
+This summary is not the licence. The [LICENSE](LICENSE) file is the binding text; [NOTICE](NOTICE) has the copyright and trademark notes.
+
+## Forks and branding
+
+The name "code-sbx", its logo and icon, and the "Ihsan" branding are not licensed under FCL-1.0-ALv2. Anyone who redistributes a modified version, as far as the licence permits, must replace `product_name`, `company_name` and `icon.ico` in `branding\brand.toml` in the source and rebuild, so that it is not presented as an official release.
+
+## Third-party software
+
+code-sbx is an independent project and is not affiliated with or endorsed by Microsoft, Anthropic, Google, or the VSCodium project. code-sbx installs no extensions. Extensions you install from Open VSX (including the Claude Code and Antigravity agents) are used under their publishers' own terms. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

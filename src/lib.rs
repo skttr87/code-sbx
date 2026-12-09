@@ -25,6 +25,7 @@ pub mod lastfolder;
 pub mod launch_check;
 pub mod link;
 pub mod logout;
+pub mod logs;
 pub mod mcp_seed;
 pub mod mcp_shell;
 pub mod minijson;
@@ -251,6 +252,18 @@ pub fn staged_copy_refusal(exe: &std::path::Path, first_arg: Option<&str>) -> Op
     )
 }
 
+/// Text from a file the sandbox can influence, made safe for the host console: control characters (C0 except
+/// tab, DEL, C1 including ESC) and the bidi overrides U+202A–U+202E and U+2066–U+2069 become `?`.
+pub fn console_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            let u = c as u32;
+            let bad = (c.is_control() && c != '\t') || (0x202A..=0x202E).contains(&u) || (0x2066..=0x2069).contains(&u);
+            if bad { '?' } else { c }
+        })
+        .collect()
+}
+
 /// Process-wide lock for lib tests that create, use or delete the `CodeSbx.Cmd` profile.
 #[cfg(test)]
 pub(crate) fn profile_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -261,6 +274,15 @@ pub(crate) fn profile_test_lock() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_safe_replaces_control_and_bidi_characters() {
+        assert_eq!(console_safe("a\tb c"), "a\tb c");
+        assert_eq!(console_safe("x\x1b[2Jy\x07\r\n\x7f"), "x?[2Jy????");
+        assert_eq!(console_safe("p\u{85}q\u{9b}r"), "p?q?r");
+        assert_eq!(console_safe("\u{202A}\u{202E}\u{2066}\u{2069}ok\u{2067}"), "????ok?");
+        assert_eq!(console_safe("ünï ✓ \u{2028}"), "ünï ✓ \u{2028}");
+    }
 
     #[test]
     fn wide_round_trip() {

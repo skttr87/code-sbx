@@ -37,8 +37,9 @@ pub fn validate_workspace_path(dist_root: &Path, requested: &Path) -> Result<Pat
     Ok(crate::strip_verbatim_prefix(&canon_req))
 }
 
-/// `None` = `dist\workspace`; a relative name is looked up inside `dist\workspace` when it does not
-/// exist as given. The result is always validated by [`validate_workspace_path`].
+/// `None` = `dist\workspace`; a bare name (no path separator, not absolute) is `dist\workspace\<name>`
+/// first, never the current directory first; other relative paths are looked up inside `dist\workspace`
+/// when they do not exist as given. The result is always validated by [`validate_workspace_path`].
 pub fn resolve_target_workspace(dist_root: &Path, arg: Option<&str>) -> Result<PathBuf, String> {
     let ws_root = dist_root.join("workspace");
     if !ws_root.exists() {
@@ -50,7 +51,10 @@ pub fn resolve_target_workspace(dist_root: &Path, arg: Option<&str>) -> Result<P
         None => ws_root.clone(),
         Some(raw) => {
             let p = PathBuf::from(raw);
-            if p.is_absolute() || p.exists() {
+            let bare = !p.is_absolute() && !raw.contains(['\\', '/']) && !raw.contains(':');
+            if bare {
+                ws_root.join(raw)
+            } else if p.is_absolute() || p.exists() {
                 p
             } else {
                 let in_ws = ws_root.join(raw);
@@ -60,4 +64,27 @@ pub fn resolve_target_workspace(dist_root: &Path, arg: Option<&str>) -> Result<P
     };
 
     validate_workspace_path(dist_root, &candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_name_is_the_workspace_folder_never_the_current_directory() {
+        let dist = crate::env_host_tests::project_tmp(&format!("ws-bare-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dist);
+        let _g = crate::env_host_tests::TmpGuard(dist.clone());
+        // `src` also exists in the current directory (the project root while tests run)
+        assert!(Path::new("src").is_dir());
+        fs::create_dir_all(dist.join("workspace").join("src")).unwrap();
+        let got = resolve_target_workspace(&dist, Some("src")).unwrap();
+        let want = crate::strip_verbatim_prefix(&fs::canonicalize(dist.join("workspace").join("src")).unwrap());
+        assert_eq!(got, want);
+        // a bare name that is not in the workspace is refused, even though it exists here
+        assert!(resolve_target_workspace(&dist, Some("tests")).is_err());
+        // an absolute path inside the workspace still works; one outside is refused
+        assert_eq!(resolve_target_workspace(&dist, Some(&dist.join("workspace").join("src").to_string_lossy())).unwrap(), want);
+        assert!(resolve_target_workspace(&dist, Some(&std::env::current_dir().unwrap().join("src").to_string_lossy())).is_err());
+    }
 }

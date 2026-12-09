@@ -81,6 +81,9 @@ fn print_help() {
     println!("                          (mappings of earlier sessions are found from their state files).");
     println!("  logout [--host-credentials]");
     println!("                          Wipe sandbox credentials (or opt-in host credentials)");
+    println!("  log [--all]             Show where the logs are, their sizes, what they hold and never");
+    println!("                          hold, and the last 40 lines of data\\security.log (--all: the");
+    println!("                          whole file). Read-only; works with or without a session.");
     println!("  about                   Show version, licence, and disclaimer information");
     println!("  audit [--clear]         Print or clear boundary audit log events");
     println!("  check-boundary          PreToolUse / BeforeTool boundary hook (reads stdin JSON)");
@@ -138,6 +141,10 @@ fn main() {
         Some("--version" | "-V") => print_version(),
         Some("--help" | "-h" | "help") => print_help(),
         Some("about") => print_about(),
+        Some("log") => {
+            let all = args.iter().any(|a| a == "--all");
+            std::process::exit(code_sbx::logs::run_log_command(&dist_root, all));
+        }
         Some("setup") => {
             let cache_dir = flag_value(&args, "--cache-dir").map(PathBuf::from);
             let accept_host = args.iter().any(|a| a == "--accept-host-changes");

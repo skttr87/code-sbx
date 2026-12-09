@@ -449,6 +449,7 @@ pub fn run_setup(
 
     stamp_dist_acls(dist_root, &ac_sid)?;
     println!("setup: completed successfully in `{}`.", dist_root.display());
+    println!("setup: licences and sources of the downloaded components: see THIRD_PARTY_NOTICES.txt in this folder.");
     Ok(())
 }
 
