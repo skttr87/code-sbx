@@ -32,13 +32,14 @@ code-sbx runs from the folder you unpack it into. It is not fully self-contained
 Unpack the release zip into a folder you own on a local NTFS drive, for example `D:\code-sbx`.
 
 - Not the root of a drive (`D:\` is refused).
-- Not a network drive, not a OneDrive-synced folder, not `Program Files` (untested or fails).
+- A network location (UNC path or network drive) and the `Program Files`, `Program Files (x86)` and Windows folders are refused.
+- A OneDrive-synced folder gives a warning (sign-in tokens would sync to the cloud; move the folder). So does a folder path longer than 120 characters.
 - FAT32 and exFAT drives are refused. ReFS is untested.
 - Start code-sbx once right after unzipping (setup does this): until then the folder keeps the permissions of its parent folder.
 
 ## First start
 
-1. Open PowerShell in the code-sbx folder and run:
+1. Double-click `setup.bat` in the code-sbx folder, or open PowerShell there and run:
    ```powershell
    .\code-sbx.exe setup
    ```

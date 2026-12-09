@@ -580,7 +580,8 @@ impl Session {
             return Err(format!("drive recovery: {}", rec.errors.join("; ")));
         }
 
-        // 2. profile (H1) and grants
+        // 2. install location (refuses network and system folders), profile (H1) and grants
+        crate::install_loc::enforce_install_location(dist)?;
         let consent = if opts.accept_host_changes {
             ConsentMode::AcceptHostChanges
         } else {

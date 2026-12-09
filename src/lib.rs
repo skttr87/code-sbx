@@ -16,6 +16,7 @@ pub mod env_block;
 #[cfg(test)]
 mod env_host_tests;
 pub mod host;
+pub mod install_loc;
 pub mod ide_selftest;
 pub mod ide_server;
 pub mod isolation;

@@ -10,7 +10,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR, ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_CONNECTION_ERROR,
     ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_TIMEOUT, ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT,
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
     WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
 };
@@ -317,9 +317,107 @@ pub fn extract_verified(archive: &Path, expected_hex: &str, dest_dir: &Path) -> 
     r
 }
 
-/// Download `url` over HTTPS via WinHTTP into a `.part` staging file, verify `expected_sha256`,
-/// and atomically rename to `dest`. Deletes `.part` on any error or hash mismatch.
-pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Result<(), String> {
+/// One progress line: `name: 12.3 / 45.6 MiB (27%)`; without a known total `name: 12.3 MiB`.
+pub fn progress_line(name: &str, done: u64, total: Option<u64>) -> String {
+    const MIB: f64 = 1_048_576.0;
+    match total {
+        Some(t) if t > 0 => format!(
+            "{name}: {:.1} / {:.1} MiB ({}%)",
+            done as f64 / MIB,
+            t as f64 / MIB,
+            (done.min(t) * 100 / t)
+        ),
+        _ => format!("{name}: {:.1} MiB", done as f64 / MIB),
+    }
+}
+
+/// Download progress: one updating line (at most ~4 per second) when stdout is a console; when it is
+/// redirected nothing is printed while downloading and only the final line follows (never a partial line).
+struct Progress {
+    name: String,
+    total: Option<u64>,
+    console: bool,
+    last: Option<std::time::Instant>,
+    shown: bool,
+}
+
+impl Progress {
+    fn new(name: &str, total: Option<u64>) -> Self {
+        use std::io::IsTerminal;
+        Self { name: name.to_string(), total, console: std::io::stdout().is_terminal(), last: None, shown: false }
+    }
+
+    fn update(&mut self, done: u64) {
+        if !self.console {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.last.is_some_and(|l| now.duration_since(l) < std::time::Duration::from_millis(250)) {
+            return;
+        }
+        self.last = Some(now);
+        self.shown = true;
+        print!("\r  {:<78}", progress_line(&self.name, done, self.total));
+        let _ = std::io::stdout().flush();
+    }
+
+    /// End the line: the final text on success, a plain line break on failure.
+    fn finish(&self, ok: bool) {
+        if ok {
+            if self.console {
+                println!("\r  {:<78}", format!("{}: done (SHA-256 ok)", self.name));
+            } else {
+                println!("  {}: done (SHA-256 ok)", self.name);
+            }
+        } else if self.shown {
+            println!();
+        }
+    }
+}
+
+/// Retry decision: the text for a transient failure (WinHTTP timeout, name not resolved, cannot connect,
+/// connection aborted or reset, invalid server response, or HTTP 5xx), else `None` (hash mismatch,
+/// HTTP 4xx, certificate errors and everything else are final).
+pub fn transient_label(win32: Option<u32>, http: Option<u32>) -> Option<String> {
+    if let Some(c) = win32 {
+        if matches!(c, 12002 | 12007 | 12029 | 12030 | 12031 | 12152) {
+            return Some(c.to_string());
+        }
+    }
+    http.filter(|s| (500..600).contains(s)).map(|s| format!("HTTP {s}"))
+}
+
+const RETRY_WAITS_SECS: [u64; 2] = [2, 5];
+
+/// Download with up to 3 attempts (waits of 2 s and 5 s) for transient network errors; see
+/// [`download_once`]. The final error is the last attempt's message.
+pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str, name: &str) -> Result<(), String> {
+    let attempts = RETRY_WAITS_SECS.len() + 1;
+    for attempt in 1..=attempts {
+        let transient = std::cell::RefCell::new(None::<String>);
+        let Err(e) = download_once(url, dest, expected_sha256, name, &transient) else {
+            return Ok(());
+        };
+        match transient.into_inner() {
+            Some(l) if attempt < attempts => {
+                let wait = RETRY_WAITS_SECS[attempt - 1];
+                // download_once already ended a console progress line with a newline
+                println!("  {name}: network error ({l}), retrying in {wait} s (attempt {} of {attempts})", attempt + 1);
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+            }
+            _ => return Err(e),
+        }
+    }
+    unreachable!("the last attempt returns")
+}
+
+fn download_once(
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    name: &str,
+    transient: &std::cell::RefCell<Option<String>>,
+) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all(`{}`) failed: {e}", parent.display()))?;
@@ -331,6 +429,7 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
     ));
     let _ = fs::remove_file(&part_path);
 
+    let mut progress_slot: Option<Progress> = None;
     let res = (|| -> Result<(), String> {
         let (host, port, path) = parse_https_url(url)?;
         let agent_w = to_wide("code-sbx/0.1");
@@ -379,12 +478,14 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
         };
         if ok_send == 0 {
             let code = unsafe { GetLastError() };
+            *transient.borrow_mut() = transient_label(Some(code), None);
             return Err(format!("WinHttpSendRequest failed: {}{}", crate::format_win32_error(code), connection_hint(code, &host)));
         }
 
         let ok_recv = unsafe { WinHttpReceiveResponse(request.as_raw(), null_mut()) };
         if ok_recv == 0 {
             let code = unsafe { GetLastError() };
+            *transient.borrow_mut() = transient_label(Some(code), None);
             return Err(format!(
                 "WinHttpReceiveResponse failed: {}{}",
                 crate::format_win32_error(code),
@@ -411,8 +512,24 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
             ));
         }
         if status_code != 200 {
+            *transient.borrow_mut() = transient_label(None, Some(status_code));
             return Err(format!("HTTP {status_code} downloading `{url}`"));
         }
+
+        let mut total_len = 0u32;
+        let mut len_size = std::mem::size_of::<u32>() as u32;
+        let have_len = unsafe {
+            WinHttpQueryHeaders(
+                request.as_raw(),
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&raw mut total_len).cast(),
+                &raw mut len_size,
+                null_mut(),
+            )
+        } != 0;
+        let progress = progress_slot.insert(Progress::new(name, have_len.then_some(u64::from(total_len))));
+        let mut done_bytes = 0u64;
 
         let mut out_file = File::create(&part_path)
             .map_err(|e| format!("create(`{}`) failed: {e}", part_path.display()))?;
@@ -420,10 +537,9 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
         loop {
             let mut avail = 0u32;
             if unsafe { WinHttpQueryDataAvailable(request.as_raw(), &raw mut avail) } == 0 {
-                return Err(format!(
-                    "WinHttpQueryDataAvailable failed: {}",
-                    last_win32_error()
-                ));
+                let code = unsafe { GetLastError() };
+                *transient.borrow_mut() = transient_label(Some(code), None);
+                return Err(format!("WinHttpQueryDataAvailable failed: {}", crate::format_win32_error(code)));
             }
             if avail == 0 {
                 break;
@@ -439,7 +555,9 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
                 )
             } == 0
             {
-                return Err(format!("WinHttpReadData failed: {}", last_win32_error()));
+                let code = unsafe { GetLastError() };
+                *transient.borrow_mut() = transient_label(Some(code), None);
+                return Err(format!("WinHttpReadData failed: {}", crate::format_win32_error(code)));
             }
             if read == 0 {
                 break;
@@ -447,13 +565,19 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
             out_file
                 .write_all(&buf[..read as usize])
                 .map_err(|e| format!("write(`{}`) failed: {e}", part_path.display()))?;
+            done_bytes += u64::from(read);
+            progress.update(done_bytes);
         }
         out_file
             .flush()
             .map_err(|e| format!("flush(`{}`) failed: {e}", part_path.display()))?;
         drop(out_file);
 
-        verify_sha256(&part_path, expected_sha256)?;
+        let verified = verify_sha256(&part_path, expected_sha256);
+        if verified.is_ok() {
+            progress.finish(true);
+        }
+        verified?;
         if dest.exists() {
             let _ = fs::remove_file(dest);
         }
@@ -463,6 +587,9 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Resul
     })();
 
     if res.is_err() {
+        if let Some(p) = &progress_slot {
+            p.finish(false);
+        }
         let _ = fs::remove_file(&part_path);
     }
     res
@@ -515,6 +642,29 @@ mod tests {
         let h = unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0) };
         assert!(!h.is_null(), "WinHttpOpen(AUTOMATIC_PROXY): {}", last_win32_error());
         unsafe { WinHttpCloseHandle(h) };
+    }
+
+    #[test]
+    fn only_transient_network_errors_are_retried() {
+        for c in [12002u32, 12007, 12029, 12030, 12031, 12152] {
+            assert_eq!(transient_label(Some(c), None), Some(c.to_string()));
+        }
+        for c in [12175u32, 12045, 5, 0] {
+            assert_eq!(transient_label(Some(c), None), None, "{c}");
+        }
+        assert_eq!(transient_label(None, Some(503)), Some("HTTP 503".to_string()));
+        for s in [200u32, 301, 404, 403, 429] {
+            assert_eq!(transient_label(None, Some(s)), None, "{s}");
+        }
+        assert_eq!(transient_label(None, None), None);
+    }
+
+    #[test]
+    fn progress_lines_show_size_and_percent() {
+        assert_eq!(progress_line("rg", 1_572_864, Some(3_145_728)), "rg: 1.5 / 3.0 MiB (50%)");
+        assert_eq!(progress_line("rg", 2_097_152, None), "rg: 2.0 MiB");
+        assert_eq!(progress_line("rg", 5, Some(0)), "rg: 0.0 MiB");
+        assert_eq!(progress_line("rg", 9, Some(4)), "rg: 0.0 / 0.0 MiB (100%)");
     }
 
     #[test]

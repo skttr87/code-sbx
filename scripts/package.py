@@ -49,6 +49,7 @@ DOC_FILES = [
 ]
 REQUIRED_RELEASE_FILES = [
     "code-sbx.exe",
+    "setup.bat",
     "sandbox.toml",
     "agent-rules.md",
     "branding/brand.toml",
@@ -178,6 +179,7 @@ def stage_clean_release(repo_root: Path, stage_dir: Path) -> None:
     shutil.copy2(repo_root / "assets" / "sandbox.toml", stage_dir / "sandbox.toml")
     shutil.copy2(repo_root / "assets" / "agent-rules.md", stage_dir / "agent-rules.md")
     shutil.copy2(repo_root / "assets" / "README.md", stage_dir / "README.md")
+    shutil.copy2(repo_root / "assets" / "setup.bat", stage_dir / "setup.bat")
 
     brand_dst = stage_dir / "branding"
     brand_dst.mkdir(parents=True, exist_ok=True)

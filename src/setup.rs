@@ -61,6 +61,7 @@ pub fn print_upstream_notice() {
     println!("  - {} {} ({})", REH_ASSET.name, REH_ASSET.version, REH_ASSET.license);
     println!("  - {} {} ({})", WEBVIEW2_ASSET.name, WEBVIEW2_ASSET.version, WEBVIEW2_ASSET.license);
     println!();
+    println!("Licences and sources: THIRD_PARTY_NOTICES.txt in this folder.");
     println!("Note: Git for Windows (MinGit) is licensed under the GNU GPLv2.");
     println!("Zero third-party extensions are installed by code-sbx; the stock Open VSX");
     println!("configuration of the VSCodium server is left intact.");
@@ -90,7 +91,7 @@ fn resolve_or_download(
         return Ok(target);
     }
     println!("Downloading {} ({})...", asset.name, asset.filename);
-    download_verified(asset.url, &target, asset.sha256)?;
+    download_verified(asset.url, &target, asset.sha256, asset.name.split(" (").next().unwrap_or(asset.name))?;
     Ok(target)
 }
 
@@ -388,6 +389,7 @@ pub fn run_setup(
     cache_dir: Option<&Path>,
     accept_host_changes: bool,
 ) -> Result<(), String> {
+    crate::install_loc::enforce_install_location(dist_root)?;
     print_upstream_notice();
 
     let consent = if accept_host_changes {
@@ -416,11 +418,17 @@ pub fn run_setup(
     let reh_tgz = resolve_or_download(&REH_ASSET, cache_dir, &default_cache)?;
     let wv2_pkg = resolve_or_download(&WEBVIEW2_ASSET, cache_dir, &default_cache)?;
 
+    println!("setup: extracting Python ...");
     install_python(dist_root, &py_tar)?;
+    println!("setup: extracting MinGit ...");
     install_mingit(dist_root, &git_zip)?;
+    println!("setup: extracting ripgrep ...");
     install_ripgrep(dist_root, &rg_zip)?;
+    println!("setup: installing Node ...");
     install_node(dist_root, &node_exe, &node_license)?;
+    println!("setup: extracting and patching IDE server ...");
     install_reh(dist_root, &reh_tgz)?;
+    println!("setup: extracting WebView2 loader ...");
     install_webview2_loader(dist_root, &wv2_pkg)?;
 
     let _ = fs::remove_dir_all(&tools_staging);
@@ -448,8 +456,7 @@ pub fn run_setup(
     }
 
     stamp_dist_acls(dist_root, &ac_sid)?;
-    println!("setup: completed successfully in `{}`.", dist_root.display());
-    println!("setup: licences and sources of the downloaded components: see THIRD_PARTY_NOTICES.txt in this folder.");
+    println!("Setup finished. You can now open code-sbx.exe.");
     Ok(())
 }
 

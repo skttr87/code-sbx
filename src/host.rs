@@ -30,7 +30,7 @@ fn is_explorer_launched() -> bool {
 fn prompt_user_consent() -> Result<bool, String> {
     let msg = "code-sbx needs to register a per-user Windows AppContainer profile \
                ('CodeSbx.Cmd') in HKCU (no Administrator rights required) and record it in \
-               dist\\data\\host-changes.log.\n\n\
+               data\\host-changes.log in the code-sbx folder.\n\n\
                You can remove it anytime with: code-sbx.exe cleanup-host --profile\n\n\
                Allow this host registration?";
 

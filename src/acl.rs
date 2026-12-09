@@ -746,8 +746,9 @@ const POLICY_DIRS: [&str; 4] = ["workspace", "sandbox-data", "tools", "data"];
 /// H4: the only dist-root items that get the host-only DACL (lower case): the exe, the config, the
 /// branding and download cache folders and the files the release package ships (scripts\package.py).
 /// Anything else in the root is left alone.
-const ROOT_ITEMS: [&str; 12] = [
+const ROOT_ITEMS: [&str; 13] = [
     "code-sbx.exe",
+    "setup.bat",
     "sandbox.toml",
     "sandbox.local.toml",
     "branding",
