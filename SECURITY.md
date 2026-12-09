@@ -108,4 +108,4 @@ The logs are not designed to hold file contents, command output, passwords, sign
 
 For a bug that is not a security problem, run `diagnose.bat` (or `code-sbx.exe report`), read the redacted report it writes, and attach it to a GitHub issue. Do not put a suspected vulnerability in a public issue; use the private channel below.
 
-Until the public release, report suspected vulnerabilities directly and privately to Ihsan, not in a shared chat. Once the repository is public, use GitHub private vulnerability reporting (the Security tab of the repository). Include the steps to reproduce, the Windows build (`winver`), and the output of `code-sbx.exe self-test --isolation` if it applies. Please leave out personal data such as user names and paths from your PC, or replace them with placeholders.
+Report suspected vulnerabilities with GitHub private vulnerability reporting (the Security tab of the repository), not in a shared chat. Include the steps to reproduce, the Windows build (`winver`), and the output of `code-sbx.exe self-test --isolation` if it applies. Please leave out personal data such as user names and paths from your PC, or replace them with placeholders.

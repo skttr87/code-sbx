@@ -8,11 +8,25 @@
 
 Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 two years after its release). Created by Ihsan.
 
+[Quick start](#quick-start) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
+
 <!-- demo: short screen recording, added later -->
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in an AppContainer with a restricted token, a job object with memory and process limits, and its own desktop.
-- Designed to keep your other files and drives, your local network and services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`.
-- Runs as a standard Windows user: no administrator prompt, no driver, no virtual machine, no WSL. Near-native speed.
+- Designed to keep your other files and drives, your local network and services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside.
+- Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL. Near-native speed.
+
+### Quick start
+
+1. Download the release zip and `SHA256SUMS` from Releases. Compare the hash with the one in `SHA256SUMS`:
+   ```powershell
+   (Get-FileHash .\code-sbx-v0.1.0-win64.zip).Hash
+   ```
+2. Unpack the zip to a short path you own, for example `D:\code-sbx`.
+3. Run `setup.bat` once.
+4. Double-click `code-sbx.exe`.
+5. Copy (or `git clone`) a project into `D:\code-sbx\workspace\<name>`, not cut and paste (see [Your projects](#your-projects)), and open it with `.\code-sbx.exe open <name>`.
+6. Install your agent extension (for example Claude Code or Antigravity) from Open VSX in the IDE's Extensions view and sign in with the paste-code flow (the sign-in page opens in your normal browser after you confirm).
 
 ### Known limits (read first)
 
@@ -25,19 +39,9 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 
 The [full list](#known-limits) and [SECURITY.md](SECURITY.md) have the details.
 
-### Quick start
-
-1. Download the release zip and `SHA256SUMS` from Releases. Compare the hash with the one in `SHA256SUMS`:
-   ```powershell
-   (Get-FileHash .\code-sbx-v0.1.0-win64.zip).Hash
-   ```
-2. Unpack the zip to a short path you own, for example `D:\code-sbx`.
-3. Run `setup.bat` once.
-4. Double-click `code-sbx.exe`.
-
-> **Preview:** bugs are expected. Report bugs as GitHub issues (see "Reporting a bug" below). Report suspected security problems privately, not in a public issue: with GitHub private vulnerability reporting once the repository is public, and until then directly to Ihsan. See [SECURITY.md](SECURITY.md).
-
-> **Disclaimer:** best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
+> [!IMPORTANT]
+> Preview: bugs are expected; report them as GitHub issues (see [Reporting a bug](#reporting-a-bug)). Report suspected security problems privately with GitHub private vulnerability reporting (see [SECURITY.md](SECURITY.md)), not in a public issue.
+> Best-effort user-mode sandbox, not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
 
 ---
 
@@ -131,11 +135,20 @@ All paths are inside the code-sbx folder:
 - the rest of `data\`: host-only files of code-sbx (logs, last workspace). Their permissions are set so that the sandbox cannot read them.
 - `tools\`: the installed components (read-only for the sandbox).
 - `.cache\`: the downloaded archives (kept, so setup can reinstall without downloading).
-- `sandbox-data\`: from an older layout; the sandbox can write here.
+- `sandbox-data\`: a folder the sandbox can write; holds the agent boundary hook log (`sandbox-data\boundary-audit.log`).
 - `branding\`: icon and brand files.
 - `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
 
-Logs: `data\security.log` (security events, resource use and limits), `data\ide-net.log` (IDE network decisions; the two previous launches are kept as ide-net.log.1 and .2), `data\host-changes.log`, `data\boundary-audit.log`, and `data\sandbox-home\code-sbx\mcp-shell.log` (commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool). Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed. Diagnose runs write their extra logs and report into `data\diagnose\<time>\` (the newest 3 are kept, none older than 7 days) and `report` writes `data\report-<time>.txt` (the newest 5 are kept). The raw logs in a diagnose folder are not redacted; only its `report.txt` is.
+Logs:
+
+- `data\security.log`: security events, resource use and limits.
+- `data\ide-net.log`: IDE network decisions; the two previous launches are kept as ide-net.log.1 and .2.
+- `data\host-changes.log`: the host changes code-sbx made.
+- `boundary-audit.log`: the agent boundary hook log, in `data\` and in `sandbox-data\`.
+- `data\sandbox-home\code-sbx\mcp-shell.log`: commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool.
+- Diagnose runs write their extra logs and report into `data\diagnose\<time>\` (the newest 3 are kept, none older than 7 days); `report` writes `data\report-<time>.txt` (the newest 5 are kept).
+- The raw logs in a diagnose folder are not redacted; only its `report.txt` is.
+- Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 
 ## Reporting a bug
 
@@ -158,29 +171,37 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 
 code-sbx is a best-effort sandbox. These limits are known today (details in [SECURITY.md](SECURITY.md)):
 
-- The fallback that creates the session's window station when Windows has removed it is new and has not yet been seen on a real PC. If code-sbx refuses to start with a window-station message, run `diagnose.bat` or `.\code-sbx.exe report` and report it.
+#### Security and isolation
+
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
 - There is no support for company proxies for the agents yet; they need a direct internet connection.
+- There is no isolation between projects: every project in `workspace\` is readable and writable by any program or agent inside, and `X:\` is the whole workspace. Keep anything an agent must not touch outside `workspace\`.
+- Files written in the sandbox are untrusted outside it (git hooks and config, `.vscode\`, build scripts can run code with your rights on the host). Work on these projects only inside code-sbx; see [SECURITY.md](SECURITY.md).
+
+#### Tools inside the sandbox
+
 - Browsers inside: only headless Chromium (for example Playwright's default) works. Headed browsers, full Chrome and Firefox fail to start.
 - Windows programs with a window (GUI programs) started inside are invisible, and code-sbx asks their windows to close after a few seconds.
 - Tools that start `C:\Windows\System32\cmd.exe` by its full path (instead of `cmd`) can crash when cmd redirects output; code-sbx's cmd shim only helps callers that find cmd by name or through `COMSPEC`.
 - `cmd /c <full path>.exe`, `where`, and `dir` on `C:\Windows\...` fail inside; bare names, PowerShell and `X:\` paths work.
 - Git over SSH does not work (use HTTPS); `git clone file:///X:/...` fails (use a plain path).
 - Git and some other tools show the host path of the workspace instead of `X:\`.
-- There is no isolation between projects: every project in `workspace\` is readable and writable by any program or agent inside, and `X:\` is the whole workspace. Keep anything an agent must not touch outside `workspace\`.
-- Files written in the sandbox are untrusted outside it (git hooks and config, `.vscode\`, build scripts can run code with your rights on the host). Work on these projects only inside code-sbx; see [SECURITY.md](SECURITY.md).
 - `tasklist` does not work inside (it fails, and in a terminal it may hang until Ctrl+C); use `Get-Process` in PowerShell.
-- Explorer may show the code-sbx drive (`X:`) with the label of the host volume (for example `Data`): Windows uses the host volume label for such drives, and our label shows only when that volume has none. Cosmetic.
 - Windows Credential Manager cannot be used inside; tools must store sign-ins in files.
+- Antigravity's built-in command runner does not work inside; code-sbx gives its agent the `sbx-shell` tool instead. A vendor update could change this.
+- Java, MSBuild, Docker CLI and WSL are untested inside.
+
+#### Window, paste and sign-in
+
+- The fallback that creates the session's window station when Windows has removed it is new and has not yet been seen on a real PC. If code-sbx refuses to start with a window-station message, run `diagnose.bat` or `.\code-sbx.exe report` and report it.
+- Explorer may show the code-sbx drive (`X:`) with the label of the host volume (for example `Data`): Windows uses the host volume label for such drives, and our label shows only when that volume has none. Cosmetic.
 - Sign-ins that need a localhost callback do not work; the paste-code flow does. Token refresh after expiry is untested.
 - If the IDE server stops, the window shows a message and the session ends (no automatic restart).
-- Antigravity's built-in command runner does not work inside; code-sbx gives its agent the `sbx-shell` tool instead. A vendor update could change this.
 - The WebView2 right-click menu and DevTools are off. In extension panels, paste with Ctrl+V; paste from their own right-click menus is blocked. The editor's context-menu Paste is blocked too.
 - File downloads and file pickers of the browser view are blocked; "Show Local" in Open Folder does not work.
-- Java, MSBuild, Docker CLI and WSL are untested inside.
 - Crash recovery: if code-sbx itself crashes, run `cleanup-host` (see above).
 
 ## Licence
@@ -199,8 +220,6 @@ The name "code-sbx", its logo and icon, and the "Ihsan" branding are not license
 
 ## Third-party software
 
-code-sbx is an independent project and is not affiliated with or endorsed by Microsoft, Anthropic, Google, or the VSCodium project. code-sbx installs no extensions. Extensions you install from Open VSX (including the Claude Code and Antigravity agents) are used under their publishers' own terms. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+code-sbx is an independent project by Ihsan and is not affiliated with, sponsored or endorsed by Anthropic, Google, Microsoft or the VSCodium project. code-sbx installs no extensions. Extensions you install from Open VSX (including the Claude Code and Antigravity agents) are used under their publishers' own terms. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
----
-
-code-sbx is an independent project by Ihsan and is not affiliated with, sponsored or endorsed by Anthropic, Google, Microsoft or the VSCodium project. Claude Code is a trademark of Anthropic, PBC. Google Antigravity is a trademark of Google LLC. Visual Studio Code is a trademark of Microsoft Corporation. VSCodium is a community project.
+Claude and Claude Code are trademarks of Anthropic, PBC. Google Antigravity is a trademark of Google LLC. Visual Studio Code is a trademark of Microsoft Corporation. VSCodium is a community project.
