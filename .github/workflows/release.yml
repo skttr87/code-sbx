@@ -1,0 +1,149 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -Clink-self-contained=yes
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tag:
+    name: tag matches Cargo.toml version
+    runs-on: windows-2025
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: compare tag and version
+        id: version
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inPackage = $false
+          $version = $null
+          foreach ($line in Get-Content -LiteralPath Cargo.toml) {
+            if ($line -match '^\s*\[(.+)\]\s*$') { $inPackage = ($Matches[1] -eq 'package'); continue }
+            if ($inPackage -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
+          }
+          if (-not $version) { throw 'no [package] version in Cargo.toml' }
+          if ($env:TAG -cne "v$version") { throw "tag '$env:TAG' does not match Cargo.toml version 'v$version'" }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8
+          Write-Output "tag $env:TAG matches Cargo.toml version $version"
+
+  checks:
+    name: CI checks
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: package, attest, draft release
+    needs: [tag, checks]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: python (3.11 or newer, for build.rs and package.py)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          if (Get-Command python -ErrorAction SilentlyContinue) {
+            python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+            $ok = ($LASTEXITCODE -eq 0)
+          }
+          if (-not $ok) {
+            $dir = Get-ChildItem (Join-Path $env:RUNNER_TOOL_CACHE 'Python') -Directory |
+              Where-Object { $_.Name -match '^3\.(\d+)\.\d+$' -and [int]$Matches[1] -ge 11 } |
+              Sort-Object { [version]$_.Name } -Descending |
+              ForEach-Object { Join-Path $_.FullName 'x64' } |
+              Where-Object { Test-Path (Join-Path $_ 'python.exe') } |
+              Select-Object -First 1
+            if (-not $dir) { throw 'no Python 3.11 or newer on the runner' }
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir -Encoding utf8
+            $env:PATH = "$dir;$env:PATH"
+          }
+          python --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: build (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: package and SHA256SUMS
+        id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "code-sbx-v$env:VERSION-win64.zip"
+          $zip = Join-Path (Join-Path $PWD 'dist') $name
+          python -I scripts\package.py --out $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'dist\SHA256SUMS'), "$hash  $name`n")
+          Get-Content -LiteralPath dist\SHA256SUMS
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=dist/$name" -Encoding utf8
+
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.zip }}
+
+      - name: upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: code-sbx-v${{ needs.tag.outputs.version }}-win64
+          path: |
+            ${{ steps.package.outputs.zip }}
+            dist/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = "Draft build of $env:TAG. SHA256SUMS lists the SHA-256 of the zip; the build provenance attestation is on the repository's Attestations page."
+          gh release create $env:TAG --draft --verify-tag --title "code-sbx $env:TAG" --notes $notes $env:ZIP dist/SHA256SUMS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

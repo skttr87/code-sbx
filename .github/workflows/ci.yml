@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # the pinned project toolchain (CONTRIBUTING.md); build.rs links code-sbx.exe with rust-lld through the gnu driver
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+  # link with the toolchain's own (self-contained) mingw driver, as in the local build, not a gcc on the runner PATH
+  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -Clink-self-contained=yes
+  CARGO_TERM_COLOR: never
+  # cargo-deny is built with the matching msvc toolchain (its dependencies need a C compiler; MSVC is on the runner)
+  DENY_BUILD_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+  CARGO_DENY_VERSION: 0.22.3  # newest release (rust-version 1.95.0)
+
+jobs:
+  ci:
+    name: build, test, clippy, deny, package guard
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo -V
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: python (3.11 or newer, for build.rs and package.py)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          if (Get-Command python -ErrorAction SilentlyContinue) {
+            python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+            $ok = ($LASTEXITCODE -eq 0)
+          }
+          if (-not $ok) {
+            $dir = Get-ChildItem (Join-Path $env:RUNNER_TOOL_CACHE 'Python') -Directory |
+              Where-Object { $_.Name -match '^3\.(\d+)\.\d+$' -and [int]$Matches[1] -ge 11 } |
+              Sort-Object { [version]$_.Name } -Descending |
+              ForEach-Object { Join-Path $_.FullName 'x64' } |
+              Where-Object { Test-Path (Join-Path $_ 'python.exe') } |
+              Select-Object -First 1
+            if (-not $dir) { throw 'no Python 3.11 or newer on the runner' }
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir -Encoding utf8
+            $env:PATH = "$dir;$env:PATH"
+          }
+          python --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: build (debug)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: build (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: lib tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell -NoProfile -File .\scripts\verify.ps1 -Ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: integration tests (m009_final_review)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell -NoProfile -File .\scripts\verify.ps1 -Ci -Test m009_final_review
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: sandbox tests (informational)
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test -q --locked --test m002_sandbox_core --test m003_shim_and_control --test m008_session_properties -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: clippy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo clippy -q --locked --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: install cargo-deny
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTUP_TOOLCHAIN = $env:DENY_BUILD_TOOLCHAIN
+          rustup toolchain install $env:DENY_BUILD_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo install cargo-deny --locked --version $env:CARGO_DENY_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: cargo-deny
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo deny check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: package guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I scripts\package.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

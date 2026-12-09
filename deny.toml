@@ -1,0 +1,30 @@
+# cargo-deny configuration for code-sbx (run in CI: `cargo deny check`).
+
+[graph]
+# code-sbx is built for this target only (see CONTRIBUTING.md); other windows-* target crates are not linked.
+targets = ["x86_64-pc-windows-gnu"]
+
+[advisories]
+# RustSec advisory database: vulnerabilities, unmaintained and unsound crates, yanked versions
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Every dependency in Cargo.lock for x86_64-pc-windows-gnu (windows-sys, windows-targets,
+# windows_x86_64_gnu) is "MIT OR Apache-2.0". Add "Apache-2.0 WITH LLVM-exception" or "Unicode-3.0"
+# only when a new dependency needs it.
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.93
+
+[licenses.private]
+# code-sbx itself (FCL-1.0-ALv2, `publish = false`) is not checked against the allow list.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -26,6 +26,13 @@ powershell -NoProfile -File .\scripts\verify.ps1 -Full    # check + all tests + 
 
 Some tests create a real sandbox session on the host; run them with no other code-sbx session open. `package.py` must print `OK`.
 
+## CI
+
+GitHub Actions (`.github\workflows\`) runs on a Windows runner with the same pinned windows-gnu toolchain, installed through rustup.
+
+- **On every push to `main` and every pull request** (`ci.yml`): debug and release build, the library tests and `m009_final_review` (`verify.ps1 -Ci`), clippy, `cargo deny check` (`deny.toml`) and the package guard (`package.py`). Tests that need a real sandbox session run in a separate informational step that does not fail the run; tests that need local caches or the project `.venv` run only locally.
+- **On a tag `v*`** (`release.yml`): the tag must equal `v` + the `Cargo.toml` version; then the same checks, the release zip, `SHA256SUMS`, a build provenance attestation, and a **draft** GitHub release. CI never publishes a release and holds no signing keys; publishing is a manual step.
+
 ## Rules for changes
 
 - Keep `LICENSE` verbatim and keep the `NOTICE` and `THIRD_PARTY_NOTICES.txt` attributions.
