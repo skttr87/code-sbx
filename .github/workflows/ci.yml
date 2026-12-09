@@ -96,13 +96,14 @@ jobs:
           powershell -NoProfile -File .\scripts\verify.ps1 -Ci -Test m009_final_review
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: sandbox tests (informational)
-        continue-on-error: true
+      # m008_session_properties is not run here: it needs an interactive logon session (the per-logon
+      # Service-0x0-<luid>$ window station), which GitHub's runner service does not have; it runs in the local host tests.
+      - name: sandbox tests (AppContainer, ACLs)
         timeout-minutes: 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo test -q --locked --test m002_sandbox_core --test m003_shim_and_control --test m008_session_properties -- --include-ignored --test-threads=1
+          cargo test -q --locked --test m002_sandbox_core --test m003_shim_and_control -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: clippy
