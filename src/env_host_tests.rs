@@ -853,3 +853,369 @@ fn host_python_multiprocessing_and_https_in_a_session() {
     assert!(o.matches("CHK PASS").count() >= 18, "{o}");
     assert!(o.contains("venv1"), "{o}");
 }
+
+// ------------------------------------------------------------------ S36 (measurements, no product change)
+
+/// Probe for the nested-job breakaway test. `main` runs as a direct member of the session job only; it creates a
+/// nested job with the libuv flags 0x3C00, starts `child` into it, and `child` starts two grandchildren (one with
+/// CREATE_BREAKAWAY_FROM_JOB, one plain). Results are printed as `KEY field=value` lines; the host adds the
+/// outer-job and teardown columns.
+const S36_NESTED_PY: &str = r#"
+import ctypes, sys, time, os
+from ctypes import wintypes as w
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+role, tag = sys.argv[1], sys.argv[2]
+HERE = os.path.abspath(__file__)
+WS = os.path.dirname(HERE)
+PY = sys.executable
+NOWIN, BRK, SUSP = 0x08000000, 0x01000000, 4
+class PI(ctypes.Structure):
+    _fields_ = [('hProcess', w.HANDLE), ('hThread', w.HANDLE), ('dwProcessId', w.DWORD), ('dwThreadId', w.DWORD)]
+class SI(ctypes.Structure):
+    _fields_ = [('cb', w.DWORD), ('r', w.LPWSTR), ('d', w.LPWSTR), ('t', w.LPWSTR), ('x', w.DWORD), ('y', w.DWORD),
+                ('xs', w.DWORD), ('ys', w.DWORD), ('xc', w.DWORD), ('yc', w.DWORD), ('fa', w.DWORD), ('fl', w.DWORD),
+                ('sw', w.WORD), ('cb2', w.WORD), ('r2', ctypes.c_void_p), ('hi', w.HANDLE), ('ho', w.HANDLE), ('he', w.HANDLE)]
+class BASIC(ctypes.Structure):
+    _fields_ = [('a', ctypes.c_int64), ('b', ctypes.c_int64), ('LimitFlags', w.DWORD), ('mn', ctypes.c_size_t),
+                ('mx', ctypes.c_size_t), ('ap', w.DWORD), ('af', ctypes.c_size_t), ('pc', w.DWORD), ('sc', w.DWORD)]
+class EXT(ctypes.Structure):
+    _fields_ = [('Basic', BASIC), ('io', ctypes.c_uint64 * 6), ('pm', ctypes.c_size_t), ('jm', ctypes.c_size_t),
+                ('ppm', ctypes.c_size_t), ('pjm', ctypes.c_size_t)]
+k.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, w.BOOL, w.DWORD, ctypes.c_void_p,
+                             w.LPCWSTR, ctypes.POINTER(SI), ctypes.POINTER(PI)]
+k.CreateJobObjectW.restype = w.HANDLE
+k.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+k.ResumeThread.argtypes = [w.HANDLE]
+k.OpenProcess.restype = w.HANDLE
+k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+k.IsProcessInJob.argtypes = [w.HANDLE, w.HANDLE, ctypes.POINTER(w.BOOL)]
+
+def log(s):
+    print(s, flush=True)
+
+def spawn(cmd, flags):
+    si = SI(); si.cb = ctypes.sizeof(si); pi = PI()
+    buf = ctypes.create_unicode_buffer(cmd)
+    ok = k.CreateProcessW(None, buf, None, None, False, flags | NOWIN, None, None, ctypes.byref(si), ctypes.byref(pi))
+    if not ok:
+        return 0, ctypes.get_last_error(), None
+    return pi.dwProcessId, 0, pi
+
+SLEEP = '"%s" -c "import time; time.sleep(120)"' % PY
+CHILD_FILE = os.path.join(WS, 's36-%s-child.txt' % tag)
+
+if role == 'main':
+    pid, err, pi = spawn(SLEEP, BRK)
+    log('DIRECT_BREAKAWAY pid=%d err=%d' % (pid, err))
+    nj = k.CreateJobObjectW(None, None)
+    ext = EXT()
+    ext.Basic.LimitFlags = 0x3C00
+    ok = k.SetInformationJobObject(nj, 9, ctypes.byref(ext), ctypes.sizeof(ext))
+    log('NESTED_JOB created=%d set_ok=%d set_err=%d flags=0x%X' % (1 if nj else 0, ok, ctypes.get_last_error() if not ok else 0, ext.Basic.LimitFlags))
+    cpid, err, cpi = spawn('"%s" -u "%s" child %s' % (PY, HERE, tag), SUSP)
+    a_ok, a_err = 0, 0
+    if cpi:
+        a_ok = k.AssignProcessToJobObject(nj, cpi.hProcess)
+        a_err = 0 if a_ok else ctypes.get_last_error()
+        k.ResumeThread(cpi.hThread)
+    log('CHILD pid=%d err=%d assign_ok=%d assign_err=%d' % (cpid, err, a_ok, a_err))
+    t0 = time.time()
+    txt = ''
+    while time.time() - t0 < 60:
+        if os.path.exists(CHILD_FILE):
+            txt = open(CHILD_FILE).read()
+            if 'GB ' in txt and txt.endswith('\n'):
+                break
+        time.sleep(0.2)
+    for line in txt.splitlines():
+        log('CHILDFILE ' + line)
+        key, rest = line.split(' ', 1)
+        gpid = int(rest.split('pid=')[1].split()[0])
+        if gpid:
+            h = k.OpenProcess(0x1000, False, gpid)
+            n, a = w.BOOL(), w.BOOL()
+            ok1 = k.IsProcessInJob(h, nj, ctypes.byref(n)) if h else 0
+            ok2 = k.IsProcessInJob(h, None, ctypes.byref(a)) if h else 0
+            log('NESTED_CHECK_%s pid=%d opened=%d in_nested=%d any_job=%d' % (key, gpid, 1 if h else 0, n.value if ok1 else -1, a.value if ok2 else -1))
+    h = k.OpenProcess(0x1000, False, cpid)
+    n = w.BOOL()
+    ok1 = k.IsProcessInJob(h, nj, ctypes.byref(n)) if h else 0
+    log('NESTED_CHECK_CHILD pid=%d in_nested=%d' % (cpid, n.value if ok1 else -1))
+    log('READY')
+    time.sleep(90)
+else:
+    ga = spawn(SLEEP, BRK)
+    gb = spawn(SLEEP, 0)
+    tmp = CHILD_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write('GA pid=%d err=%d\nGB pid=%d err=%d\n' % (ga[0], ga[1], gb[0], gb[1]))
+    os.replace(tmp, CHILD_FILE)
+    time.sleep(100)
+"#;
+
+/// Probe for the Global\ namespace test: creates a mutex and a file mapping under `Global\`, `Local\` and a plain
+/// name, prints the result and the object's NT path (NtQueryObject ObjectNameInformation), tries to open two
+/// host-created mutexes (control), waits for the done file and closes everything.
+const S36_NAMES_PY: &str = r#"
+import ctypes, sys, time, os
+from ctypes import wintypes as w
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+nt = ctypes.WinDLL('ntdll')
+tag = sys.argv[1]
+WS = os.path.dirname(os.path.abspath(__file__))
+k.CreateMutexW.restype = w.HANDLE
+k.CreateMutexW.argtypes = [ctypes.c_void_p, w.BOOL, w.LPCWSTR]
+k.CreateFileMappingW.restype = w.HANDLE
+k.CreateFileMappingW.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD, w.DWORD, w.DWORD, w.LPCWSTR]
+k.OpenMutexW.restype = w.HANDLE
+k.OpenMutexW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
+k.CloseHandle.argtypes = [w.HANDLE]
+nt.NtQueryObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG, ctypes.POINTER(w.ULONG)]
+
+def log(s):
+    print(s, flush=True)
+
+def ntname(h):
+    buf = ctypes.create_string_buffer(2048)
+    n = w.ULONG()
+    st = nt.NtQueryObject(h, 1, buf, 2048, ctypes.byref(n))
+    if st != 0:
+        return 'NtQueryObject status 0x%08X' % (st & 0xFFFFFFFF)
+    ln = int.from_bytes(buf.raw[0:2], 'little')
+    ptr = int.from_bytes(buf.raw[8:16], 'little')
+    return ctypes.wstring_at(ptr, ln // 2) if ln else '(empty name)'
+
+held = []
+for prefix, suf in (('Global\\', 'g'), ('Local\\', 'l'), ('', 'n')):
+    name = '%scodesbx-s36-%s-%s' % (prefix, tag, suf)
+    h = k.CreateMutexW(None, False, name)
+    e = ctypes.get_last_error()
+    log('RES mutex name=%s ok=%d err=%d nt=%s' % (name, 1 if h else 0, e, ntname(h) if h else '-'))
+    if h:
+        held.append(h)
+    name = '%scodesbx-s36-map-%s-%s' % (prefix, tag, suf)
+    h = k.CreateFileMappingW(w.HANDLE(-1), None, 4, 0, 4096, name)
+    e = ctypes.get_last_error()
+    log('RES mapping name=%s ok=%d err=%d nt=%s' % (name, 1 if h else 0, e, ntname(h) if h else '-'))
+    if h:
+        held.append(h)
+for name in ('Global\\codesbx-s36-hostg-%s' % tag, 'Local\\codesbx-s36-hostl-%s' % tag):
+    h = k.OpenMutexW(0x00100000, False, name)
+    e = ctypes.get_last_error()
+    log('RES open_host_mutex name=%s ok=%d err=%d' % (name, 1 if h else 0, e))
+    if h:
+        held.append(h)
+log('READY')
+done = os.path.join(WS, 's36-%s.done' % tag)
+t0 = time.time()
+while not os.path.exists(done) and time.time() - t0 < 90:
+    time.sleep(0.2)
+for h in held:
+    k.CloseHandle(h)
+log('CLOSED %d' % len(held))
+"#;
+
+fn s36_tag() -> String {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{:08x}", (n as u64 ^ (u64::from(std::process::id()) << 20)) as u32)
+}
+
+/// A real session on a throw-away dist with the cached Python only (the caller holds the host locks).
+fn s36_start(name: &str) -> (TmpGuard, PathBuf, crate::session::Session) {
+    use crate::session::{Session, SessionOptions};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let py_tar = root.join(".tmp").join("m005-cache").join(PYTHON_ASSET.filename);
+    let top = project_tmp(name);
+    let _ = std::fs::remove_dir_all(&top);
+    let guard = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let bin = root.join("target").join("debug").join("code-sbx.exe");
+    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let (ac, _) = ensure_appcontainer_profile().unwrap();
+    stamp_dist_acls(&dist, &ac).unwrap();
+    crate::setup::install_python(&dist, &py_tar).unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(bin);
+    let s = Session::start(&opts).expect("session");
+    (guard, dist, s)
+}
+
+/// Wait until the probe has printed `marker` (or ended, or `secs` passed); returns its output so far.
+fn s36_wait_for(bg: &crate::session::BackgroundProcess, marker: &str, secs: u64) -> String {
+    let t0 = Instant::now();
+    while !bg.output_text().contains(marker) && bg.exit_code().is_none() && t0.elapsed() < Duration::from_secs(secs) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    bg.output_text()
+}
+
+/// `field=<n>` of the first output line that starts with `key `.
+fn s36_field(out: &str, key: &str, field: &str) -> Option<i64> {
+    let line = out.lines().find(|l| l.starts_with(&format!("{key} ")))?;
+    let rest = line.split(&format!("{field}=")).nth(1)?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// Ends whatever of these processes is still running when it drops (survivors of a breakaway), by exact handle.
+struct S36Kill(Vec<OwnedHandle>);
+
+impl Drop for S36Kill {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        for h in &self.0 {
+            if unsafe { WaitForSingleObject(h.as_raw(), 0) } != 0 {
+                unsafe { TerminateProcess(h.as_raw(), 1) };
+            }
+        }
+    }
+}
+
+fn s36_open_process(pid: u32) -> Option<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+    OwnedHandle::from_raw(h)
+}
+
+/// S36 (1): nested job with the libuv flags inside the sandbox; where do a breakaway and a silent-breakaway
+/// grandchild end up, and does the session teardown kill them?
+#[test]
+#[ignore = "host: S36 nested job breakaway (real session, project Python, measurement)"]
+fn host_s36_nested_job_breakaway_is_measured() {
+    use crate::session::teardown_problems;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let (_g, dist, mut s) = s36_start("s36-nested");
+    let tag = s36_tag();
+    std::fs::write(dist.join("workspace").join("s36a.py"), S36_NESTED_PY).unwrap();
+    let py = dist.join(r"tools\python\python.exe");
+    let cl = format!("\"{}\" -u \"{}s36a.py\" main {tag}", py.display(), s.drive_root);
+    let bg = s.spawn_background(&py, &cl, Path::new(&s.drive_root), &[]).expect("probe");
+    let out = s36_wait_for(&bg, "READY", 90);
+    println!("---- probe output ----\n{out}----------------------");
+
+    // host side: outer-job membership by handle
+    let mut rows: Vec<(&str, u32, OwnedHandle)> = Vec::new();
+    let mut add = |name: &'static str, pid: i64| {
+        if pid > 0 {
+            if let Some(h) = s36_open_process(pid as u32) {
+                rows.push((name, pid as u32, h));
+            } else {
+                println!("{name}: pid {pid} cannot be opened (already gone?)");
+            }
+        }
+    };
+    add("MAIN", i64::from(bg.pid));
+    add("DIRECT", s36_field(&out, "DIRECT_BREAKAWAY", "pid").unwrap_or(0));
+    add("CHILD", s36_field(&out, "CHILD", "pid").unwrap_or(0));
+    add("GA", s36_field(&out, "CHILDFILE GA", "pid").unwrap_or(0));
+    add("GB", s36_field(&out, "CHILDFILE GB", "pid").unwrap_or(0));
+    let _kill = S36Kill(rows.iter().filter_map(|(_, p, _)| s36_open_process(*p)).collect());
+    let mut outer: Vec<(&str, u32, i32)> = Vec::new();
+    for (name, pid, h) in &rows {
+        let mut b = 0i32;
+        let ok = unsafe { IsProcessInJob(h.as_raw(), s.job.handle(), &raw mut b) };
+        outer.push((name, *pid, if ok != 0 { b } else { -1 }));
+    }
+    let outcomes = s.teardown();
+    let mut gone: Vec<(&str, bool)> = Vec::new();
+    for (name, _, h) in &rows {
+        gone.push((name, unsafe { WaitForSingleObject(h.as_raw(), 5000) } == 0));
+    }
+    drop(bg);
+    drop(s);
+    println!("---- S36 (1) host table ----");
+    println!("DIRECT_BREAKAWAY (probe in our job only): {}", out.lines().find(|l| l.starts_with("DIRECT_BREAKAWAY")).unwrap_or("(missing)"));
+    for ((name, pid, o), (_, g)) in outer.iter().zip(&gone) {
+        let nested = s36_field(&out, &format!("NESTED_CHECK_{name}"), "in_nested");
+        let any = s36_field(&out, &format!("NESTED_CHECK_{name}"), "any_job");
+        println!("{name:<7} pid {pid:>6}  in_outer_job={o}  in_nested_job(probe)={nested:?}  in_any_job(probe)={any:?}  signalled_after_teardown={g}");
+    }
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+    assert!(out.contains("READY"), "the probe did not finish its checks: {out}");
+    assert_eq!(s36_field(&out, "DIRECT_BREAKAWAY", "err"), Some(5), "CREATE_BREAKAWAY_FROM_JOB from a process in only our job must give error 5: {out}");
+    // measured S36: a nested job's breakaway flags only leave the NESTED job; the outer session job keeps every
+    // descendant and ends it at teardown
+    for name in ["CHILD", "GA", "GB"] {
+        assert!(outer.iter().any(|(n, _, o)| *n == name && *o == 1), "{name} must stay in the outer job: {outer:?}");
+        assert!(gone.iter().any(|(n, g)| *n == name && *g), "{name} must end with the session: {gone:?}");
+    }
+    assert_eq!(s36_field(&out, "NESTED_CHECK_GA", "in_nested"), Some(0));
+    assert_eq!(s36_field(&out, "NESTED_CHECK_GB", "in_nested"), Some(0));
+}
+
+/// S36 (2): Global\ names from inside the AppContainer and what the host sees.
+#[test]
+#[ignore = "host: S36 Global\\ namespace (real session, project Python, measurement)"]
+fn host_s36_global_namespace_is_measured() {
+    use crate::session::teardown_problems;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Memory::{FILE_MAP_READ, OpenFileMappingW};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let (_g, dist, mut s) = s36_start("s36-names");
+    let tag = s36_tag();
+    let ws = dist.join("workspace");
+    std::fs::write(ws.join("s36b.py"), S36_NAMES_PY).unwrap();
+    // host control mutexes (normal token): can the sandbox see a host object?
+    let mut host_ctl: Vec<(String, Option<OwnedHandle>)> = Vec::new();
+    for name in [format!(r"Global\codesbx-s36-hostg-{tag}"), format!(r"Local\codesbx-s36-hostl-{tag}")] {
+        let w = crate::to_wide(&name);
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, w.as_ptr()) };
+        let err = if h.is_null() { last_win32_error() } else { "ok".into() };
+        println!("host control CreateMutexW {name}: {err}");
+        host_ctl.push((name, OwnedHandle::from_raw(h)));
+    }
+    let py = dist.join(r"tools\python\python.exe");
+    let cl = format!("\"{}\" -u \"{}s36b.py\" {tag}", py.display(), s.drive_root);
+    let bg = s.spawn_background(&py, &cl, Path::new(&s.drive_root), &[]).expect("probe");
+    let out = s36_wait_for(&bg, "READY", 90);
+    println!("---- probe output (inside the AppContainer) ----\n{out}----------------------");
+    println!("---- S36 (2) host side, normal token ----");
+    let mut host_seen = 0;
+    for suf in ["g", "l", "n"] {
+        for (kind, base) in [("mutex", format!("codesbx-s36-{tag}-{suf}")), ("mapping", format!("codesbx-s36-map-{tag}-{suf}"))] {
+            for prefix in [r"Global\", r"Local\"] {
+                let name = format!("{prefix}{base}");
+                let w = crate::to_wide(&name);
+                let r = if kind == "mutex" {
+                    let h = unsafe { OpenMutexW(SYNCHRONIZE, 0, w.as_ptr()) };
+                    if h.is_null() { format!("not opened, {}", last_win32_error()) } else { unsafe { CloseHandle(h) }; host_seen += 1; "OPENED".to_string() }
+                } else {
+                    let h = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, w.as_ptr()) };
+                    if h.is_null() { format!("not opened, {}", last_win32_error()) } else { unsafe { CloseHandle(h) }; host_seen += 1; "OPENED".to_string() }
+                };
+                println!("host Open{} {name}: {r}", if kind == "mutex" { "MutexW" } else { "FileMappingW" });
+            }
+        }
+    }
+    std::fs::write(ws.join(format!("s36-{tag}.done")), "x").unwrap();
+    let out2 = s36_wait_for(&bg, "CLOSED", 30);
+    let outcomes = s.teardown();
+    drop(bg);
+    drop(s);
+    drop(host_ctl);
+    println!("closed: {}", out2.lines().find(|l| l.starts_with("CLOSED")).unwrap_or("(no CLOSED line)"));
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+    assert!(out.contains("READY") && out2.contains("CLOSED"), "{out2}");
+    println!("host opened {host_seen} of 12 attempts");
+    // measured S36: every create succeeds inside and lands under the container's own object directory
+    // (`Global\` is kept as a sub-name there); the host sees none of it
+    assert_eq!(out.matches(" ok=1 err=0 nt=\\Sessions\\").count(), 6, "{out}");
+    assert_eq!(out.matches("AppContainerNamedObjects").count(), 6, "{out}");
+    assert_eq!(host_seen, 0, "the host must not see any sandbox object");
+}
