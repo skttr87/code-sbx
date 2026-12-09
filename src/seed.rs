@@ -54,7 +54,64 @@ pub fn merge_ide_settings(existing: &str, drive_root: &str) -> Result<String, St
     )
 }
 
-/// Read `file` (below `base`, link-safe, size-capped), apply `merge`, write it back atomically.
+/// Defaults handed to the web workbench as `configurationDefaults` (key, JSON value). Measured in the served
+/// workbench (VSCodium 1.143): User settings live in the browser (IndexedDB, `vscode-userdata`), and the
+/// server's Machine settings only count for machine, window and resource scope, so APPLICATION-scope keys
+/// (`update.mode`, `extensions.autoUpdate`, `extensions.autoCheckUpdates`, `window.menuBarVisibility`) written
+/// to the files above are ignored. A default is honoured at any scope and a change the user makes persists.
+/// The first four stay off at every start unless the user turns them on in the workbench; the last two are
+/// only starting values.
+pub const WEB_DEFAULTS: &[(&str, &str)] = &[
+    ("update.mode", "\"none\""),
+    ("extensions.autoUpdate", "\"off\""),
+    ("extensions.autoCheckUpdates", "false"),
+    ("telemetry.telemetryLevel", "\"off\""),
+    ("window.menuBarVisibility", "\"classic\""),
+    ("workbench.colorTheme", "\"Dark 2026\""),
+];
+
+/// `{"key":value,...}` of [`WEB_DEFAULTS`] (valid JSON and valid JavaScript).
+pub fn web_defaults_json() -> String {
+    let items: Vec<String> = WEB_DEFAULTS.iter().map(|(k, v)| format!("{}:{v}", format_json_string(k))).collect();
+    format!("{{{}}}", items.join(","))
+}
+
+const WEB_DEFAULTS_JS: &str = r#"
+;(function () {
+'use strict';
+try {
+  if (location.origin !== '__IDE_ORIGIN__' || window.top !== window) { return; }
+  var defaults = __DEFAULTS__;
+  var proto = Element.prototype;
+  var orig = proto.getAttribute;
+  // the workbench reads its construction options once from this element; add our defaults to them
+  proto.getAttribute = function (name) {
+    var v = orig.apply(this, arguments);
+    try {
+      if (name === 'data-settings' && this.id === 'vscode-workbench-web-configuration' && typeof v === 'string') {
+        proto.getAttribute = orig;
+        var cfg = JSON.parse(v);
+        var d = cfg.configurationDefaults || {};
+        for (var k in defaults) { if (!(k in d)) { d[k] = defaults[k]; } }
+        cfg.configurationDefaults = d;
+        return JSON.stringify(cfg);
+      }
+    } catch (e) { proto.getAttribute = orig; }
+    return v;
+  };
+} catch (e) {}
+})();
+"#;
+
+/// The script added with the other document scripts: in the top-level IDE document only, it adds
+/// [`WEB_DEFAULTS`] to the workbench's `configurationDefaults` (one read of the configuration element).
+pub fn web_defaults_script(ide_origin: &str) -> String {
+    WEB_DEFAULTS_JS
+        .replace("__IDE_ORIGIN__", ide_origin.trim_end_matches('/'))
+        .replace("__DEFAULTS__", &web_defaults_json())
+}
+
+/// Read ``file`` (below ``base``, link-safe, size-capped), apply ``merge``, write it back atomically.
 /// An absent file starts as `{}`. A file that cannot be read safely (link, too big, not UTF-8,
 /// locked) or merged is left untouched and a warning is printed; the launch goes on.
 fn merge_json_file(
@@ -276,6 +333,40 @@ mod tests {
         assert!(!m.contains("terminal.integrated.env.windows"));
         // idempotent
         assert_eq!(merge_ide_settings(&m, "X:\\").unwrap(), m);
+    }
+
+    #[test]
+    fn web_defaults_are_valid_json_and_only_start_values_are_not_forced() {
+        let j = web_defaults_json();
+        for want in [
+            "\"update.mode\":\"none\"",
+            "\"extensions.autoUpdate\":\"off\"",
+            "\"extensions.autoCheckUpdates\":false",
+            "\"telemetry.telemetryLevel\":\"off\"",
+            "\"window.menuBarVisibility\":\"classic\"",
+            "\"workbench.colorTheme\":\"Dark 2026\"",
+        ] {
+            assert!(j.contains(want), "{want} in {j}");
+        }
+        assert!(crate::minijson::Json::parse(&j).is_ok(), "{j}");
+        // the two start values are defaults only: the settings files never force them
+        let m = merge_ide_settings("", "X:\\").unwrap();
+        assert!(!m.contains("menuBarVisibility") && !m.contains("colorTheme"), "{m}");
+        // while the four forced keys are in both places
+        for k in ["update.mode", "extensions.autoUpdate", "extensions.autoCheckUpdates", "telemetry.telemetryLevel"] {
+            assert!(m.contains(k) && j.contains(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn web_defaults_script_is_scoped_and_filled() {
+        let s = web_defaults_script("http://127.0.0.1:47613/");
+        assert!(s.contains("location.origin !== 'http://127.0.0.1:47613'") && s.contains("window.top !== window"));
+        assert!(s.contains("vscode-workbench-web-configuration") && s.contains("data-settings"));
+        assert!(!s.contains("__IDE_ORIGIN__") && !s.contains("__DEFAULTS__"));
+        assert!(s.contains("\"workbench.colorTheme\":\"Dark 2026\""));
+        // a default the page already has is not replaced
+        assert!(s.contains("if (!(k in d))"));
     }
 
     #[test]

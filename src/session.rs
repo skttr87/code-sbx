@@ -98,10 +98,13 @@ pub fn session_lock_held() -> bool {
 /// Wait (short sleeps) until no `code-sbx-*` desktop exists in the session's station, up to `max`.
 /// Returns the number still present.
 fn wait_no_code_desktop(max: Duration) -> Result<usize, String> {
-    let st = Station::open_session()?;
     let until = Instant::now() + max;
     loop {
-        let n = st.code_desktops()?;
+        // a missing station holds no desktop
+        let n = match Station::try_open_session()? {
+            Some(st) => st.code_desktops()?,
+            None => 0,
+        };
         if n == 0 || Instant::now() >= until {
             return Ok(n);
         }
@@ -495,6 +498,8 @@ pub struct Session {
     pub drive_root: String,
     pub workspace: PathBuf,
     pub station_name: String,
+    /// The session station was missing and this launch created it (logged in security.log).
+    pub station_created: bool,
     pub self_test: Vec<CheckItem>,
     /// `[window] title_bar` of `sandbox.toml` (used by the window)
     pub title_bar: crate::theme::TitleBarMode,
@@ -620,6 +625,7 @@ impl Session {
         let desk = SandboxDesktop::create(dist, &ac)?;
         let lp_desktop = desk.lp_desktop();
         let station_name = desk.station_name.clone();
+        let station_created = desk.station_created();
         let desktop_raw = desk.raw_handle();
         undo.push("H19 ACE and desktop", move || {
             let msg = desk.teardown()?;
@@ -665,6 +671,7 @@ impl Session {
             drive_root,
             workspace,
             station_name,
+            station_created,
             self_test: items,
             title_bar,
             end_repeat_offenders,

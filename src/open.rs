@@ -591,6 +591,12 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         |w| w.log(),
     );
     session.job.start_usage_log(security_log.clone());
+    if session.station_created {
+        security_log.log(&format!(
+            "window station {} was missing and was created by code-sbx (CreateWindowStationW(NULL)); held for the session",
+            session.station_name
+        ));
+    }
     // M011 Step 2b (M4): limit warnings and hard-limit refusals -> security.log line + IDE banner (rate limited)
     security_log.log(&crate::job::format_limits_line(
         &crate::netutil::local_stamp(),

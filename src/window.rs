@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::Graphics::Gdi::{GetStockObject, HBRUSH, UpdateWindow, WHITE_BRUSH};
+use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH, UpdateWindow};
 #[cfg(not(test))]
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
@@ -663,6 +663,8 @@ const IID_PERMISSION_STATE_SET: GUID = guid(0xfc77fb30_9c9e_4076_b8c7_7644a703ca
 const IID_SCRIPT_ADDED: GUID = guid(0xb99369f3_9b11_47b5_bc6f_8e7895fcea17);
 const IID_EXECUTE_DONE: GUID = guid(0x49511172_cc67_4bca_9923_137112f4c4cc);
 const IID_WEB_MESSAGE: GUID = guid(0x57213f19_00e6_49fa_8e07_898ea01ecbd2);
+const IID_PROCESS_FAILED: GUID = guid(0x79e0aea4_990b_42d9_aa1d_0fcc2e5bc7f1);
+const IID_CONTROLLER_2: GUID = guid(0xc979903e_d4ca_4228_92eb_47ee3fa96eab);
 const IID_WEBVIEW_13: GUID = guid(0xf75f09a8_667e_4983_88d6_c8773f315e84);
 const IID_PROFILE_4: GUID = guid(0x8f4ae680_192e_4ec8_833a_21cfadaef628);
 const IID_WEBVIEW_3: GUID = guid(0xa0d6df20_3b92_416d_aa0c_437a9c727857);
@@ -749,6 +751,11 @@ struct Ctx {
 thread_local! {
     static ENV: Cell<Ptr> = const { Cell::new(null_mut()) };
     static HWND_MAIN: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// the window class background brush (kept equal to the page background, see set_background)
+    /// diagnostics counters (window thread): frame navigations seen, it calls
+    static FRAME_NAVS: Cell<usize> = const { Cell::new(0) };
+    static FITS: Cell<usize> = const { Cell::new(0) };
+    static BG_BRUSH: Cell<HBRUSH> = const { Cell::new(null_mut()) };
     static CONTROLLER: Cell<Ptr> = const { Cell::new(null_mut()) };
     static WEBVIEW: Cell<Ptr> = const { Cell::new(null_mut()) };
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
@@ -843,6 +850,7 @@ unsafe fn on_controller(hr: usize, controller: Ptr) {
             return fail("get_CoreWebView2", hr);
         }
         WEBVIEW.set(webview);
+        set_background(theme::initial_background(ctx(|c| c.title_bar)));
         // DevTools (F12, Ctrl+Shift+I, "Inspect") and the browser's own context menu are switched off before
         // anything is loaded; if that cannot be done and read back, nothing is shown (fail closed)
         match apply_webview_settings(webview) {
@@ -862,6 +870,8 @@ unsafe fn on_controller(hr: usize, controller: Ptr) {
         let mut guards: Vec<(&str, Add, GUID, unsafe fn(usize, Ptr))> = vec![
             ("NavigationCompleted", w.add_navigation_completed, IID_NAV_DONE, on_navigation_completed),
             ("NavigationStarting", w.add_navigation_starting, IID_NAV_STARTING, on_navigation_starting),
+            ("FrameNavigationStarting", slot::<Add>(webview, 17), IID_NAV_STARTING, on_frame_navigation_starting),
+            ("ProcessFailed", slot::<Add>(webview, 25), IID_PROCESS_FAILED, on_process_failed),
             ("SourceChanged", slot::<Add>(webview, 11), IID_SOURCE_CHANGED, on_source_changed),
             ("NewWindowRequested", w.add_new_window_requested, IID_NEW_WINDOW, on_new_window),
             ("WebResourceRequested", slot::<Add>(webview, 55), IID_WEB_RESOURCE_REQUESTED, on_web_resource),
@@ -1155,6 +1165,7 @@ unsafe fn add_lockdown_script() {
         if ctx(|c| c.title_bar) == TitleBarMode::Auto {
             js.push_str(&theme::theme_script(&ide));
         }
+        js.push_str(&crate::seed::web_defaults_script(&ide));
         if let Some(extra) = ctx(|c| c.frame_probe.clone()) {
             js.push_str(&extra);
         }
@@ -1349,6 +1360,11 @@ unsafe fn apply_due_theme() {
 /// Apply a look: DWM attributes of our window and the WebView2 colour scheme. Failures are logged only.
 unsafe fn apply_look(look: Look) {
     unsafe {
+        // the same look again changes nothing: no DWM call, no WebView2 call, no repaint
+        if ctx(|c| *c.ctl.theme_last.lock().unwrap_or_else(|e| e.into_inner()) == Some(look)) {
+            return;
+        }
+        set_background(theme::background_for(&look));
         let dwm = theme::apply_dwm(HWND_MAIN.get(), &look);
         let hr = set_preferred_scheme(look.scheme);
         wlog(&format!("title bar look applied: {dwm}; webview colour scheme {:?} hr=0x{:08X}", look.scheme, hr as u32));
@@ -1363,6 +1379,39 @@ unsafe fn apply_look(look: Look) {
             }
             c.ctl.theme_applied.fetch_add(1, Ordering::SeqCst);
         });
+    }
+}
+
+/// The page background: the window class brush (shown while the page is blank, e.g. between two top-page
+/// navigations) and ICoreWebView2Controller2::put_DefaultBackgroundColor (slot 27, opaque). No transparency.
+unsafe fn set_background(rgb: theme::Rgb) {
+    unsafe {
+        let hwnd = HWND_MAIN.get();
+        if !hwnd.is_null() {
+            let brush = CreateSolidBrush(theme::colorref(rgb));
+            if !brush.is_null() {
+                // GCLP_HBRBACKGROUND = -10
+                SetClassLongPtrW(hwnd, -10, brush as isize);
+                let old = BG_BRUSH.replace(brush);
+                if !old.is_null() {
+                    DeleteObject(old.cast());
+                }
+            }
+        }
+        let controller = CONTROLLER.get();
+        if controller.is_null() {
+            return;
+        }
+        type Put = unsafe extern "system" fn(Ptr, u32) -> HRESULT;
+        let Some(c2) = query(controller, &IID_CONTROLLER_2) else {
+            wlog("page background: ICoreWebView2Controller2 missing");
+            return;
+        };
+        // COREWEBVIEW2_COLOR { A, R, G, B } by value = one little-endian u32
+        let argb = 0xff | (u32::from(rgb.0) << 8) | (u32::from(rgb.1) << 16) | (u32::from(rgb.2) << 24);
+        let hr = slot::<Put>(c2, 27)(c2, argb);
+        (vt::<Unknown>(c2).release)(c2);
+        wlog(&format!("page background set #{:02x}{:02x}{:02x} hr=0x{:08X}", rgb.0, rgb.1, rgb.2, hr as u32));
     }
 }
 
@@ -1627,7 +1676,7 @@ unsafe fn on_navigation_completed(_sender: usize, args: Ptr) {
         let src = take_string(webview, vt::<WebViewVtbl>(webview).get_source);
         let (own, ide) = ctx(|c| (src.starts_with(&c.ide_origin), c.ide_port));
         let what = if own { format!("127.0.0.1:{ide}") } else { log_host(&src) };
-        wlog(&format!("navigation completed: host={what} success={} web_error_status={status}", ok != 0));
+        wlog(&format!("navigation completed: host={what} success={} web_error_status={status} at={}", ok != 0, diag_stamp()));
         if own {
             note_source();
             if ok != 0 {
@@ -1656,10 +1705,43 @@ unsafe fn on_navigation_starting(_sender: usize, args: Ptr) {
         let a: &NavStartArgsVtbl = vt(args);
         let url = take_string(args, a.get_uri);
         if ctx(|c| nav_allowed(&url, c.ide_port)) {
+            // diagnostics (finding 10): every top-page navigation, host class only, with a time stamp
+            wlog(&format!("navigation starting (top page): host={} at={}", log_host(&url), diag_stamp()));
             return;
         }
         let hr = (a.put_cancel)(args, 1);
         wlog(&format!("navigation CANCELLED host={} put_Cancel hr=0x{:08X}", log_host(&url), hr as u32));
+    }
+}
+
+/// Diagnostics: milliseconds since the first call plus the local time, for the flash analysis in `ide-net.log`.
+fn diag_stamp() -> String {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    format!("{} +{}ms", crate::netutil::local_stamp(), start.elapsed().as_millis())
+}
+
+/// Diagnostics: a frame (iframe webview) navigates. Counted; the first 10 and every 25th are logged (host class
+/// only, never a path or content). Frame navigations are never cancelled here.
+unsafe fn on_frame_navigation_starting(_sender: usize, args: Ptr) {
+    unsafe {
+        let a: &NavStartArgsVtbl = vt(args);
+        let url = take_string(args, a.get_uri);
+        let n = FRAME_NAVS.get() + 1;
+        FRAME_NAVS.set(n);
+        if n <= 10 || n % 25 == 0 {
+            wlog(&format!("frame navigation #{n}: host={} at={}", log_host(&url), diag_stamp()));
+        }
+    }
+}
+
+/// Diagnostics: a browser, render, GPU or utility process of the WebView2 failed (a crash or a reset repaints
+/// the whole window). Kind = COREWEBVIEW2_PROCESS_FAILED_KIND.
+unsafe fn on_process_failed(_sender: usize, args: Ptr) {
+    unsafe {
+        let mut kind = -1i32;
+        let hr = slot::<unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT>(args, 3)(args, &mut kind);
+        wlog(&format!("PROCESS FAILED kind={kind} hr=0x{:08X} at={}", hr as u32, diag_stamp()));
     }
 }
 
@@ -1908,6 +1990,11 @@ unsafe fn fit() {
     unsafe {
         let controller = CONTROLLER.get();
         if !controller.is_null() {
+            let n = FITS.get() + 1;
+            FITS.set(n);
+            if n <= 5 || n % 50 == 0 {
+                wlog(&format!("window resize/fit #{n} at={}", diag_stamp()));
+            }
             let mut r: RECT = zeroed();
             GetClientRect(HWND_MAIN.get(), &mut r);
             (vt::<ControllerVtbl>(controller).put_bounds)(controller, r);
@@ -2107,7 +2194,9 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
         wc.hIcon = big;
         wc.hIconSm = small;
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        wc.hbrBackground = GetStockObject(WHITE_BRUSH) as HBRUSH;
+        let first_bg = CreateSolidBrush(theme::colorref(theme::initial_background(opts.title_bar)));
+        BG_BRUSH.set(first_bg);
+        wc.hbrBackground = first_bg;
         wc.lpszClassName = class.as_ptr();
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(

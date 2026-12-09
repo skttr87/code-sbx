@@ -245,6 +245,24 @@ pub fn look_for(msg: &ThemeMsg) -> Look {
     }
 }
 
+/// Dark and light page backgrounds used before the page's own theme colour is known (never transparent).
+pub const DARK_BACKGROUND: Rgb = (0x1e, 0x1e, 0x1e);
+pub const LIGHT_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
+
+/// The window / WebView2 default background for a look: the page's own title bar colour when it sent one,
+/// else dark or light by the look.
+pub fn background_for(look: &Look) -> Rgb {
+    look.caption.unwrap_or(if look.dark { DARK_BACKGROUND } else { LIGHT_BACKGROUND })
+}
+
+/// The background before any look is applied: dark for `auto` and `dark`, white for `light` and `system`.
+pub fn initial_background(mode: TitleBarMode) -> Rgb {
+    match mode {
+        TitleBarMode::Auto | TitleBarMode::Dark => DARK_BACKGROUND,
+        TitleBarMode::Light | TitleBarMode::System => LIGHT_BACKGROUND,
+    }
+}
+
 /// COLORREF (0x00BBGGRR) of a colour.
 pub fn colorref((r, g, b): Rgb) -> u32 {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
@@ -423,5 +441,17 @@ mod tests {
         for k in ["vs-dark", "hc-black", "hc-light"] {
             assert!(s.contains(k), "{k}");
         }
+    }
+
+    #[test]
+    fn background_follows_the_look_and_the_mode() {
+        let msg = ThemeMsg { kind: Kind::Dark, bg: (1, 2, 3), fg: (9, 9, 9) };
+        assert_eq!(background_for(&look_for(&msg)), (1, 2, 3));
+        assert_eq!(background_for(&fixed_look(TitleBarMode::Dark).unwrap()), DARK_BACKGROUND);
+        assert_eq!(background_for(&fixed_look(TitleBarMode::Light).unwrap()), LIGHT_BACKGROUND);
+        assert_eq!(initial_background(TitleBarMode::Auto), DARK_BACKGROUND);
+        assert_eq!(initial_background(TitleBarMode::Dark), DARK_BACKGROUND);
+        assert_eq!(initial_background(TitleBarMode::Light), LIGHT_BACKGROUND);
+        assert_eq!(initial_background(TitleBarMode::System), LIGHT_BACKGROUND);
     }
 }

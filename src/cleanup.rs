@@ -324,7 +324,7 @@ pub(crate) fn appcontainer_profile_exists() -> bool {
 
 impl HostState for RealState {
     fn ace_count(&self) -> Result<usize, String> {
-        Station::open_session()?.count_ours()
+        Station::try_open_session()?.map_or(Ok(0), |s| s.count_ours())
     }
 
     fn recover_ace(&self) -> Result<String, String> {
@@ -332,7 +332,7 @@ impl HostState for RealState {
     }
 
     fn code_desktops(&self) -> Result<usize, String> {
-        Station::open_session()?.code_desktops()
+        Station::try_open_session()?.map_or(Ok(0), |s| s.code_desktops())
     }
 
     fn session_active(&self) -> bool {

@@ -25,8 +25,8 @@ use windows_sys::Win32::Security::{
     SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetUserObjectSecurity, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CloseWindowStation, CreateDesktopW, EnumDesktopsW, EnumWindowStationsW,
-    GetProcessWindowStation, GetThreadDesktop, HDESK, HWINSTA, OpenDesktopW, OpenWindowStationW,
+    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW, EnumDesktopsW,
+    EnumWindowStationsW, GetProcessWindowStation, GetThreadDesktop, GetUserObjectInformationW, HDESK, HWINSTA, OpenDesktopW, OpenWindowStationW,
     SetProcessWindowStation, SetThreadDesktop,
 };
 use windows_sys::Win32::System::Threading::{
@@ -344,6 +344,33 @@ impl Drop for Lock {
 pub struct Station {
     handle: HWINSTA,
     pub name: String,
+    /// True when this process created the station (it was missing); closing the last handle destroys it.
+    pub created: bool,
+}
+
+/// The enumerated name that is the wanted station (case-insensitive), if any.
+fn find_station<'a>(names: &'a [String], wanted: &str) -> Option<&'a String> {
+    names.iter().find(|n| n.eq_ignore_ascii_case(wanted))
+}
+
+/// `CreateWindowStationW(NULL)` makes the logon session's own station; refuse any other name.
+fn check_created_name(got: &str, wanted: &str) -> Result<(), String> {
+    if got.eq_ignore_ascii_case(wanted) {
+        Ok(())
+    } else {
+        Err(format!("created window station is named {got}, not {wanted}; refusing, no change made"))
+    }
+}
+
+fn handle_name(h: HWINSTA) -> Result<String, String> {
+    let mut buf = [0u16; 256];
+    let mut need = 0u32;
+    // UOI_NAME = 2
+    if unsafe { GetUserObjectInformationW(h, 2, buf.as_mut_ptr().cast(), 512, &mut need) } == 0 {
+        return Err(format!("GetUserObjectInformationW(UOI_NAME) error {}", err()));
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..n]))
 }
 
 impl Station {
@@ -351,20 +378,23 @@ impl Station {
         self.handle
     }
 
-    /// Open the current session's `Service-0x<luid>$` station. Fails with a clear error when the
-    /// station does not exist or WRITE_DAC is not granted; nothing is created or changed.
-    pub fn open_session() -> Result<Self, String> {
+    fn wanted_name() -> Result<String, String> {
         let tok = open_own_token(TOKEN_QUERY)?;
         let (high, low) = token_auth_luid(tok.as_raw())?;
-        let wanted = station_name_for_luid(high, low);
+        Ok(station_name_for_luid(high, low))
+    }
+
+    /// Open the current session's `Service-0x<luid>$` station; `Ok(None)` when it does not exist
+    /// (Windows destroys it when its last handle closes and recreates it on demand). Fails when
+    /// WRITE_DAC is not granted; nothing is created or changed.
+    pub fn try_open_session() -> Result<Option<Self>, String> {
+        let wanted = Self::wanted_name()?;
         let mut names: Vec<String> = Vec::new();
         if unsafe { EnumWindowStationsW(Some(on_name), (&raw mut names) as LPARAM) } == 0 {
             return Err(format!("EnumWindowStationsW error {}", err()));
         }
-        let Some(name) = names.iter().find(|n| n.eq_ignore_ascii_case(&wanted)) else {
-            return Err(format!(
-                "window station {wanted} was not found (no creation fallback in this version)"
-            ));
+        let Some(name) = find_station(&names, &wanted) else {
+            return Ok(None);
         };
         let w = to_wide(name);
         let h = unsafe { OpenWindowStationW(w.as_ptr(), 0, STATION_ACCESS) };
@@ -377,9 +407,41 @@ impl Station {
         }
         // the open succeeded with WRITE_DAC in the access mask
         debug_assert!(STATION_ACCESS & WRITE_DAC != 0);
-        Ok(Self { handle: h, name: name.clone() })
+        Ok(Some(Self { handle: h, name: name.clone(), created: false }))
     }
 
+    /// Like [`Self::try_open_session`], but a missing station is an error (read-only checks never create it).
+    pub fn open_session() -> Result<Self, String> {
+        Self::try_open_session()?.ok_or_else(|| {
+            let wanted = Self::wanted_name().unwrap_or_default();
+            format!("window station {wanted} does not exist right now (Windows creates it on demand; a launch creates it)")
+        })
+    }
+
+    /// Open the session's station, or create it with `CreateWindowStationW(NULL)` when it is missing
+    /// (the unnamed station of a logon session is `Service-0x<luid>$`). The returned name must be the
+    /// wanted one, else the handle is closed and the launch is refused. Hold the result: the station
+    /// lives while a handle is open.
+    pub fn open_or_create_session() -> Result<Self, String> {
+        if let Some(s) = Self::try_open_session()? {
+            return Ok(s);
+        }
+        let wanted = Self::wanted_name()?;
+        let h = unsafe { CreateWindowStationW(null(), 0, STATION_ACCESS, null()) };
+        if h.is_null() {
+            let e = err();
+            return Err(format!(
+                "window station {wanted} was not found and CreateWindowStationW(NULL, 0x{STATION_ACCESS:X}) failed with error {e}; no change made"
+            ));
+        }
+        match handle_name(h).and_then(|n| check_created_name(&n, &wanted).map(|()| n)) {
+            Ok(name) => Ok(Self { handle: h, name, created: true }),
+            Err(e) => {
+                unsafe { CloseWindowStation(h) };
+                Err(e)
+            }
+        }
+    }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         Snapshot::read(self.handle)
     }
@@ -492,7 +554,9 @@ fn recover_locked(dist_root: &Path, station: &Station) -> Result<String, String>
 /// Crash recovery for the current station: if our ACE is present and no `code-sbx-*` desktop
 /// remains, remove it and verify against the crash file. Returns what it did.
 pub fn recover(dist_root: &Path) -> Result<String, String> {
-    let station = Station::open_session()?;
+    let Some(station) = Station::try_open_session()? else {
+        return Ok("nothing to recover (the session station does not exist right now)".into());
+    };
     let _lock = Lock::take()?;
     recover_locked(dist_root, &station)
 }
@@ -517,7 +581,15 @@ impl AceGuard {
     /// Check WRITE_DAC (by opening), recover a leftover ACE, save the snapshot and crash files,
     /// then add exactly one ACE.
     pub fn attach(dist_root: &Path) -> Result<Self, String> {
-        let station = Station::open_session()?;
+        let station = Station::open_or_create_session()?;
+        if station.created {
+            log(
+                dist_root,
+                "H19_STATION_CREATED",
+                &station.name,
+                "the session station was missing; created by code-sbx with CreateWindowStationW(NULL), held for the session",
+            );
+        }
         let _lock = Lock::take()?;
         if station.count_ours()? > 0 {
             let r = recover_locked(dist_root, &station)?;
@@ -705,6 +777,11 @@ impl SandboxDesktop {
         Ok(Self { desktop, station_name: guard.station.name.clone(), desktop_name, guard })
     }
 
+    /// True when the session station was missing and this launch created it.
+    pub fn station_created(&self) -> bool {
+        self.guard.station.created
+    }
+
     /// The raw desktop handle (for `EnumDesktopWindows` by the hidden-window sweeper); valid until teardown.
     pub fn raw_handle(&self) -> usize {
         self.desktop as usize
@@ -834,6 +911,41 @@ mod tests {
         assert!(compare_snapshots(&a, &d).is_err());
     }
 
+    /// Measured (M011 6b finding 9): `CreateWindowStationW(NULL)` while the session station exists
+    /// returns a handle to that same station (same name, same descriptor); nothing changes.
+    #[test]
+    #[ignore = "host: H19"]
+    fn host_create_null_station_returns_the_existing_session_station() {
+        let _h = host_lock();
+        let st = Station::open_session().unwrap();
+        let before = st.snapshot().unwrap();
+        let h = unsafe { CreateWindowStationW(null(), 0, STATION_ACCESS, null()) };
+        assert!(!h.is_null(), "CreateWindowStationW(NULL) error {}", err());
+        let name = handle_name(h).unwrap();
+        let snap = Snapshot::read(h).unwrap();
+        unsafe { CloseWindowStation(h) };
+        assert_eq!(name, st.name);
+        compare_snapshots(&before, &snap).unwrap();
+        compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+        let again = Station::open_or_create_session().unwrap();
+        assert!(!again.created, "an existing station is opened, not created");
+    }
+
+    #[test]
+    fn station_found_by_enumeration_or_created() {
+        let names = vec!["WinSta0".to_string(), "Service-0x0-3E7$".to_string()];
+        assert_eq!(find_station(&names, "service-0x0-3e7$").map(String::as_str), Some("Service-0x0-3E7$"));
+        assert!(find_station(&names, "Service-0x0-1709f9aa$").is_none());
+        assert!(find_station(&[], "Service-0x0-1$").is_none());
+    }
+
+    #[test]
+    fn created_station_name_must_match() {
+        assert!(check_created_name("Service-0x0-1709f9aa$", "Service-0x0-1709F9AA$").is_ok());
+        let e = check_created_name("WinSta0", "Service-0x0-1709f9aa$").unwrap_err();
+        assert!(e.contains("refusing") && e.contains("no change made"), "{e}");
+        assert!(check_created_name("", "Service-0x0-1$").is_err());
+    }
     /// Read-only: no code-sbx desktop and no copy of our ACE remain in the session's station.
     #[test]
     #[ignore = "host: H19"]
