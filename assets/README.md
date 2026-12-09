@@ -4,12 +4,40 @@
   <img src="branding/icon.svg" width="80" height="80" alt="code-sbx icon" />
 </p>
 
-**A portable Windows sandbox for AI coding agents. They work on your project in VSCodium; the sandbox is designed to keep your other files, sign-ins and local network out of their reach. No admin rights needed.**
-Created by Ihsan. Licensed under the [Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2)](LICENSE).
+**Run VSCodium and AI coding agents inside a Windows AppContainer sandbox: no VM, no WSL, no admin rights.**
+
+Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 two years after its release). Created by Ihsan.
+
+<!-- demo: short screen recording, added later -->
+
+- The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in an AppContainer with a restricted token, a job object with memory and process limits, and its own desktop.
+- Designed to keep your other files and drives, your local network and services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`.
+- Runs as a standard Windows user: no administrator prompt, no driver, no virtual machine, no WSL. Near-native speed.
+
+### Known limits (read first)
+
+- It shares the Windows kernel with your PC. It is not a virtual machine.
+- Internet access is open for programs inside (a filter is planned).
+- Your Windows account name and computer name are visible inside.
+- Files written in the sandbox are untrusted outside it.
+- There is no isolation between projects in `workspace\`.
+- Preview: tested so far on one PC (Windows 11 24H2). `code-sbx.exe` is not code-signed yet, so SmartScreen may warn.
+
+The [full list](#known-limits) and [SECURITY.md](SECURITY.md) have the details.
+
+### Quick start
+
+1. Download the release zip and `SHA256SUMS` from Releases. Compare the hash with the one in `SHA256SUMS`:
+   ```powershell
+   (Get-FileHash .\code-sbx-v0.1.0-win64.zip).Hash
+   ```
+2. Unpack the zip to a short path you own, for example `D:\code-sbx`.
+3. Run `setup.bat` once.
+4. Double-click `code-sbx.exe`.
+
+> **Preview:** bugs are expected. Report bugs as GitHub issues (see "Reporting a bug" below). Report suspected security problems privately, not in a public issue: with GitHub private vulnerability reporting once the repository is public, and until then directly to Ihsan. See [SECURITY.md](SECURITY.md).
 
 > **Disclaimer:** best-effort user-mode sandbox. Not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
-
-> **Preview:** code-sbx is a preview. It is tested so far on one PC (see Requirements), and bugs are expected. Report bugs as GitHub issues (see "Reporting a bug" below). Report suspected security problems privately, not in a public issue: with GitHub private vulnerability reporting once the repository is public, and until then directly to Ihsan. See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -172,3 +200,7 @@ The name "code-sbx", its logo and icon, and the "Ihsan" branding are not license
 ## Third-party software
 
 code-sbx is an independent project and is not affiliated with or endorsed by Microsoft, Anthropic, Google, or the VSCodium project. code-sbx installs no extensions. Extensions you install from Open VSX (including the Claude Code and Antigravity agents) are used under their publishers' own terms. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+---
+
+code-sbx is an independent project by Ihsan and is not affiliated with, sponsored or endorsed by Anthropic, Google, Microsoft or the VSCodium project. Claude Code is a trademark of Anthropic, PBC. Google Antigravity is a trademark of Google LLC. Visual Studio Code is a trademark of Microsoft Corporation. VSCodium is a community project.

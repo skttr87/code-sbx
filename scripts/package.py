@@ -193,8 +193,19 @@ def stage_clean_release(repo_root: Path, stage_dir: Path) -> None:
         shutil.copy2(repo_root / doc, stage_dir / doc)
 
 
+def check_readme_sync(repo_root: Path) -> list[str]:
+    root_readme = repo_root / "README.md"
+    asset_readme = repo_root / "assets" / "README.md"
+    if not root_readme.is_file() or not asset_readme.is_file():
+        return ["README.md and assets\\README.md must both exist; copy assets\\README.md to README.md"]
+    if root_readme.read_bytes() != asset_readme.read_bytes():
+        return ["README.md and assets\\README.md differ; copy assets\\README.md to README.md"]
+    return []
+
+
 def verify_stage_and_docs(repo_root: Path, stage_dir: Path, check_cli_help: bool) -> list[str]:
     errors: list[str] = []
+    errors.extend(check_readme_sync(repo_root))
     rel_paths = collect_stage_rel_paths(stage_dir)
     errors.extend(check_forbidden_paths(rel_paths))
     errors.extend(check_allow_list(rel_paths, stage_dir))
