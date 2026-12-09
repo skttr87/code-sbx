@@ -6,8 +6,8 @@ Thank you for your interest in code-sbx.
 
 code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2); see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-- **Issues and bug reports are welcome now.**
-- **Code contributions** will be accepted once a contributor agreement is published, before the public release. Until then, please do not open pull requests with code.
+- **Issues and bug reports are welcome**, including "works / does not work on my Windows" reports and documentation corrections described in an issue.
+- **Code contributions are not accepted at this time.** Please do not open pull requests; they will be closed without review. If you found a fix, describe it in an issue instead.
 
 ## Build and verify
 
@@ -15,7 +15,7 @@ code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future Licen
 - Rust 1.100.1 with the **x86_64-pc-windows-gnu** toolchain. The build links `code-sbx.exe` with `rust-lld` through the gnu driver and a gnu resource object (see `build.rs`), so an msvc toolchain does not work. In this repository the pinned toolchain lives in `.toolchain\`, and the scripts set `RUSTUP_HOME`, `CARGO_HOME` and `TEMP`/`TMP` to folders inside the project.
 - Python only for the packaging scripts, from the project's own virtual environment (`.venv\Scripts\python.exe`).
 
-Verify before you submit:
+To build and check your own copy:
 
 ```powershell
 powershell -NoProfile -File .\scripts\verify.ps1          # check + library tests (default, -Lib)
