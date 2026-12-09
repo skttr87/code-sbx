@@ -21,10 +21,124 @@ pub fn host_changes_log_path(dist_root: &Path) -> PathBuf {
     dist_root.join("data").join("host-changes.log")
 }
 
-fn is_explorer_launched() -> bool {
+/// Number of processes attached to this process's console (0 = no console at all).
+pub fn console_process_count() -> u32 {
     let mut pids = [0u32; 2];
-    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
-    count <= 1
+    unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) }
+}
+
+fn is_explorer_launched() -> bool {
+    console_process_count() <= 1
+}
+
+/// Hidden argument of the detached re-launch (M011 6b). Added last, stripped in `main`.
+pub const DETACHED_ARG: &str = "--code-sbx-detached";
+
+/// Removes the detached marker from `args` (program name included); returns whether it was there.
+pub fn strip_detached_marker(args: &mut Vec<String>) -> bool {
+    let before = args.len();
+    args.retain(|a| a != DETACHED_ARG);
+    args.len() != before
+}
+
+/// Decision: an `open` start whose console belongs to code-sbx alone (double-click, shortcut) is
+/// re-launched without a console. `console_count` is the GetConsoleProcessList result; 0 means there
+/// is no console already, 2 or more means a terminal. `args` are the arguments after the program name.
+pub fn should_detach(console_count: u32, already_detached: bool, args: &[String]) -> bool {
+    console_count == 1 && !already_detached && crate::open::is_open_command(args)
+}
+
+/// Arguments of the re-launch: the original ones (program name excluded) plus the marker.
+pub fn detached_relaunch_args(args: &[String]) -> Vec<String> {
+    let mut v = args.to_vec();
+    v.push(DETACHED_ARG.to_string());
+    v
+}
+
+/// Starts this exe again with DETACHED_PROCESS (no console; std handles NUL), same arguments, same
+/// working directory and environment. Returns true when the new process runs and this one should exit;
+/// false on any failure (the caller then simply goes on with its console).
+pub fn relaunch_detached(args: &[String]) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    match Command::new(exe)
+        .args(detached_relaunch_args(args))
+        .creation_flags(DETACHED_PROCESS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => {
+            // the new process may bring its window to the front
+            unsafe { AllowSetForegroundWindow(child.id()) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// An error for the user: stderr, and a message box when there is no console to show it
+/// (the detached start, M011 6b).
+pub fn notify_error(text: &str) {
+    eprintln!("{text}");
+    if console_process_count() == 0 {
+        let t = to_wide(text);
+        let title = to_wide("code-sbx");
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                std::ptr::null_mut(),
+                t.as_ptr(),
+                title.as_ptr(),
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                    | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR
+                    | windows_sys::Win32::UI::WindowsAndMessaging::MB_SETFOREGROUND,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod detach_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn only_open_with_a_console_of_its_own_is_detached() {
+        // double-click: no arguments, or open
+        assert!(should_detach(1, false, &s(&[])));
+        assert!(should_detach(1, false, &s(&["open", "proj"])));
+        assert!(should_detach(1, false, &s(&["--accept-host-changes"])));
+        // terminal (shared console), no console at all, or already the detached instance
+        assert!(!should_detach(2, false, &s(&[])));
+        assert!(!should_detach(3, false, &s(&["open"])));
+        assert!(!should_detach(0, false, &s(&[])));
+        assert!(!should_detach(1, true, &s(&[])));
+        // CLI commands are never detached
+        for c in ["setup", "shell", "log", "self-test", "cleanup-host", "logout", "about", "help", "--version"] {
+            assert!(!should_detach(1, false, &s(&[c])), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_marker_is_added_on_relaunch_and_stripped_again() {
+        let orig = s(&["code-sbx.exe", "open", "my proj"]);
+        let rel = detached_relaunch_args(&orig[1..]);
+        assert_eq!(rel, s(&["open", "my proj", DETACHED_ARG]));
+        let mut args = vec![orig[0].clone()];
+        args.extend(rel);
+        assert!(strip_detached_marker(&mut args));
+        assert_eq!(args, orig);
+        assert!(!strip_detached_marker(&mut args));
+        // stripped, the argument list is a valid open command again
+        assert!(crate::open::is_open_command(&args[1..]));
+    }
 }
 
 fn prompt_user_consent() -> Result<bool, String> {

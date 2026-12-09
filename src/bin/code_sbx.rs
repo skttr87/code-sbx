@@ -126,7 +126,8 @@ fn main() {
     if let Some(code) = code_sbx::link::dispatch_by_exe_name() {
         std::process::exit(code);
     }
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let already_detached = code_sbx::host::strip_detached_marker(&mut args);
     // a staged copy (dist\tools\code-sbx-probe.exe, tools\link\*) runs only the in-sandbox subcommands
     if let Some(msg) = std::env::current_exe()
         .ok()
@@ -136,6 +137,14 @@ fn main() {
         std::process::exit(2);
     }
     let dist_root = resolve_dist_root();
+
+    // double-click / shortcut start (the console is ours alone): run again without a console so only the
+    // IDE window shows; if that fails, carry on here with the console
+    if code_sbx::host::should_detach(code_sbx::host::console_process_count(), already_detached, &args[1..])
+        && code_sbx::host::relaunch_detached(&args[1..])
+    {
+        return;
+    }
 
     match args.get(1).map(String::as_str) {
         Some("--version" | "-V") => print_version(),
@@ -217,7 +226,7 @@ fn main() {
         _ if is_open_command(&args[1..]) => match parse_open_args(&args[1..]) {
             Ok(open_args) => std::process::exit(run_open_command(&dist_root, &open_args)),
             Err(e) => {
-                eprintln!("code-sbx open: {e} (see `code-sbx help`)");
+                code_sbx::host::notify_error(&format!("code-sbx open: {e} (see `code-sbx help`)"));
                 std::process::exit(2);
             }
         },

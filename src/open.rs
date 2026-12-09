@@ -652,7 +652,7 @@ pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
     let result = run_open(&opts);
     let code = match result {
         Err(e) => {
-            eprintln!("code-sbx open: {e}");
+            crate::host::notify_error(&format!("code-sbx open: {e}"));
             1
         }
         Ok(out) => {
@@ -668,7 +668,7 @@ pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
                 );
                 0
             } else {
-                eprintln!("code-sbx open: teardown problems: {}", problems.join("; "));
+                crate::host::notify_error(&format!("code-sbx open: teardown problems: {}", problems.join("; ")));
                 1
             }
         }
