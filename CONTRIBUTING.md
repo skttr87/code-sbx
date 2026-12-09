@@ -32,7 +32,7 @@ GitHub Actions (`.github\workflows\`) runs on a Windows runner with the same pin
 
 - **On every push to `main` and every pull request** (`ci.yml`): debug and release build, the library tests and `m009_final_review` (`verify.ps1 -Ci`), the AppContainer and ACL tests (`m002_sandbox_core`, `m003_shim_and_control`), clippy, `cargo deny check` (`deny.toml`) and the package guard (`package.py`). Tests that need local caches or the project `.venv` run only locally.
 - The real-session and window tests (`m008_session_properties` and the ignored host tests) run locally, not in CI: they need an interactive logon session, which the runner does not have.
-- **On a tag `v*`** (`release.yml`): the tag must equal `v` + the `Cargo.toml` version; then the same checks, the release zip, `SHA256SUMS`, a build provenance attestation, and a **draft** GitHub release. CI never publishes a release and holds no signing keys; publishing is a manual step.
+- **On a tag `v*`** (`release.yml`): the tag must equal `v` + the `Cargo.toml` version; then the same checks, the release zip, `SHA256SUMS`, a build provenance attestation (only once the repository is public; GitHub offers none for user-owned private repositories, so verify with `SHA256SUMS` until then), and a **draft** GitHub release. CI never publishes a release and holds no signing keys; publishing is a manual step.
 
 ## Rules for changes
 

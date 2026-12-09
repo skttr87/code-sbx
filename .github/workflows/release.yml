@@ -120,7 +120,10 @@ jobs:
           Get-Content -LiteralPath dist\SHA256SUMS
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=dist/$name" -Encoding utf8
 
+      # GitHub does not support artifact attestations for user-owned private repositories; this step
+      # switches on automatically once the repository is public (the job keeps id-token/attestations: write for it).
       - name: attest build provenance
+        if: ${{ github.event.repository.private == false }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: ${{ steps.package.outputs.zip }}
@@ -142,8 +145,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           ZIP: ${{ steps.package.outputs.zip }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $notes = "Draft build of $env:TAG. SHA256SUMS lists the SHA-256 of the zip; the build provenance attestation is on the repository's Attestations page."
+          if ($env:REPO_PRIVATE -eq 'false') {
+            $attest = "The build provenance attestation is on the repository's Attestations page."
+          } else {
+            $attest = 'No build attestation (private repository); verify with SHA256SUMS.'
+          }
+          $notes = "Draft build of $env:TAG. SHA256SUMS lists the SHA-256 of the zip. $attest"
           gh release create $env:TAG --draft --verify-tag --title "code-sbx $env:TAG" --notes $notes $env:ZIP dist/SHA256SUMS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
