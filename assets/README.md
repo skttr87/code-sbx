@@ -31,7 +31,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 ### Known limits (read first)
 
 - It shares the Windows kernel with your PC. It is not a virtual machine.
-- Internet access is open for programs inside, and that includes your local network (router, NAS, printers, other PCs). A filter is planned. Tip: on a network set to Private, Windows blocks the PC's own local subnet (including the router) for programs inside. Other private address ranges (for example a VPN or company network) stay reachable (measured).
+- Internet access is open for programs inside, and that includes your local network (router, NAS, printers, other PCs). A filter is planned. A Private Windows network blocks part of this, with side effects (see Known limits below).
 - Your Windows account name and computer name are visible inside.
 - Files written in the sandbox are untrusted outside it.
 - There is no isolation between projects in `workspace\`.
@@ -175,7 +175,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
-- Programs inside can reach your local network. On a network set to Public, Windows treats it as internet; on Private, Windows blocks the PC's own subnet (including the router), but other private ranges stay reachable (measured). Blocking it fully needs administrator rights, which code-sbx does not use. Services on the PC itself (loopback) stay blocked.
+- Programs inside can reach your local network. On a network set to Public, Windows treats it as internet; setting your Windows network to Private blocks your own local subnet (including the router) for programs inside; other private ranges stay reachable (measured). But Private also makes your PC discoverable to other devices on that network, and Windows recommends Public, so only use Private on a network you trust. Blocking it fully needs administrator rights, which code-sbx does not use. A filter that works on Public networks is being worked on. Services on the PC itself (loopback) stay blocked.
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
 - Clipboard commands and programs inside the sandbox do not work: `Get-Clipboard`, `Set-Clipboard` and programs that read or write the clipboard (for example .NET `Clipboard` calls) fail there. Pasting into the IDE with Ctrl+V and copying out of the IDE work, because the code-sbx window handles them on your side (tested for the editor and the terminal).
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
