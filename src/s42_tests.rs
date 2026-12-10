@@ -22,10 +22,10 @@ const PROXY_PORT: u16 = 38417;
 /// Sandbox mask of the broker pipe (no FILE_CREATE_PIPE_INSTANCE), as S40.
 const AC_MASK: u32 = 0x0012_0083;
 const NODE_OPTS: &str = "--preserve-symlinks --preserve-symlinks-main";
-const PROMPT: &str = "Reply with the single word OK";
+pub(crate) const PROMPT: &str = "Reply with the single word OK";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tok {
+pub(crate) enum Tok {
     /// the shipped token (internetClient), the control
     Product,
     /// variant 2: LPAC + product caps minus internetClient + privateNetworkClientServer
@@ -34,7 +34,7 @@ enum Tok {
     Zero,
 }
 
-fn set_tok(t: Tok) {
+pub(crate) fn set_tok(t: Tok) {
     no_internet_for_tests(t != Tok::Product);
     extra_caps_for_tests(if t == Tok::V2 { &["wk:PrivateNetworkClientServer"] } else { &[] });
 }
@@ -77,10 +77,10 @@ fn first_err(o: &str) -> String {
     "(none)".into()
 }
 
-struct Cleanup {
-    paths: Vec<PathBuf>,
-    grants: Vec<PathBuf>,
-    ac_sid: String,
+pub(crate) struct Cleanup {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) grants: Vec<PathBuf>,
+    pub(crate) ac_sid: String,
 }
 
 impl Drop for Cleanup {
@@ -95,20 +95,20 @@ impl Drop for Cleanup {
     }
 }
 
-struct Rig {
-    s: Session,
-    dist: PathBuf,
-    broker: Broker,
-    proxy_exe: PathBuf,
-    pipe_path: String,
-    drive: String,
+pub(crate) struct Rig {
+    pub(crate) s: Session,
+    pub(crate) dist: PathBuf,
+    pub(crate) broker: Broker,
+    pub(crate) proxy_exe: PathBuf,
+    pub(crate) pipe_path: String,
+    pub(crate) drive: String,
     bg: RefCell<Option<BackgroundProcess>>,
     mark: Cell<usize>,
-    px: String,
-    cleanup: Cleanup,
+    pub(crate) px: String,
+    pub(crate) cleanup: Cleanup,
 }
 
-fn rig42() -> Rig {
+pub(crate) fn rig42() -> Rig {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dist = root.join(".tmp").join("m009-accept");
     let bin = root.join("target").join("debug").join("code-sbx.exe");
@@ -154,12 +154,12 @@ fn rig42() -> Rig {
 }
 
 impl Rig {
-    fn proxy_env(&self) -> Vec<(&str, &str)> {
+    pub(crate) fn proxy_env(&self) -> Vec<(&str, &str)> {
         vec![("HTTPS_PROXY", &self.px), ("HTTP_PROXY", &self.px), ("https_proxy", &self.px), ("http_proxy", &self.px), ("NO_PROXY", ""), ("no_proxy", "")]
     }
 
     /// The in-sandbox proxy (V2 token, as S40); restarted when it has exited.
-    fn ensure_proxy(&self) {
+    pub(crate) fn ensure_proxy(&self) {
         if self.bg.borrow().as_ref().is_some_and(|b| b.exit_code().is_none()) {
             return;
         }
@@ -173,7 +173,7 @@ impl Rig {
     }
 
     /// Broker ALLOW/REFUSE/ERROR lines since the last call, as "host:port DECISION xN" (host:port only).
-    fn broker_summary(&self) -> String {
+    pub(crate) fn broker_summary(&self) -> String {
         let log = self.broker.ctx.log.lock().unwrap();
         let from = self.mark.replace(log.len()).min(log.len());
         let mut m: BTreeMap<String, usize> = BTreeMap::new();
@@ -191,7 +191,7 @@ impl Rig {
         if m.is_empty() { "(no broker lines)".into() } else { m.into_iter().map(|(k, n)| format!("{k} x{n}")).collect::<Vec<_>>().join("; ") }
     }
 
-    fn run(&self, tok: Tok, label: &str, exe: &Path, args: &[&str], secs: u64, env: &[(&str, &str)]) -> (u32, String) {
+    pub(crate) fn run(&self, tok: Tok, label: &str, exe: &Path, args: &[&str], secs: u64, env: &[(&str, &str)]) -> (u32, String) {
         if tok == Tok::V2 {
             self.ensure_proxy();
         }
@@ -223,7 +223,7 @@ impl Rig {
         (c, o)
     }
 
-    fn claude_exe(&self) -> PathBuf {
+    pub(crate) fn claude_exe(&self) -> PathBuf {
         let ext = crate::env_block::sandbox_home_dir(&self.dist).join("ide-server").join("extensions");
         let mut names: Vec<_> = std::fs::read_dir(&ext).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("anthropic.claude-code-")).collect();
         names.sort();
@@ -235,7 +235,7 @@ impl Rig {
         crate::env_block::sandbox_home_dir(&self.dist).join(".gemini").join("bin").join("agy.exe")
     }
 
-    fn finish(self) {
+    pub(crate) fn finish(self) {
         let Rig { mut s, mut broker, cleanup, .. } = self;
         println!("[S42] broker totals: connects (all runs) were counted per run above");
         broker.stop();

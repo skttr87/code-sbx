@@ -46,6 +46,8 @@ mod r1_tests;
 mod s41_tests;
 #[cfg(test)]
 mod s42_tests;
+#[cfg(test)]
+mod s43_tests;
 pub mod report;
 pub mod safefs;
 pub mod seed;
