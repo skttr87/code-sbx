@@ -343,7 +343,7 @@ pub fn log_sources(dist_root: &Path) -> Vec<(&'static str, PathBuf, usize)> {
 }
 
 /// The log files of a diagnose folder (names only; the folder is ours).
-pub const DIAGNOSE_FILES: [&str; 3] = ["diagnose.log", "security.log", "ide-net.log"];
+pub const DIAGNOSE_FILES: [&str; 4] = ["diagnose.log", "security.log", "ide-net.log", crate::diagnose::BROKER_LOG];
 
 /// The last `n` lines of a log file as text (control characters made visible). Never follows a link;
 /// reads at most the last 1 MiB.

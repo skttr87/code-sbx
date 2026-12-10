@@ -445,6 +445,7 @@ fn start_network(
     env: &[u16],
     drive_root: &str,
     proxy_exe: &Path,
+    observer: Option<crate::netbroker::Observer>,
 ) -> Result<crate::netguard::NetGuard, String> {
     let ac_sid = ac.to_string_sid()?;
     let user_sid = crate::acl::current_user_sid()?.to_string_sid()?;
@@ -466,7 +467,7 @@ fn start_network(
         user_sid,
         proxy_exe: proxy_exe.to_path_buf(),
         spawn,
-        observer: None,
+        observer,
         resolver: None,
         local: None,
     })
@@ -566,6 +567,8 @@ pub struct SessionOptions {
     pub accept_host_changes: bool,
     /// Exe that answers `__probe` (default: the running exe).
     pub probe_exe: Option<PathBuf>,
+    /// Observer of the network broker's decisions (diagnose mode only; `None` = nothing is recorded).
+    pub net_observer: Option<crate::netbroker::Observer>,
     /// Test hook: pretend that this probe item succeeded.
     #[cfg(test)]
     pub force_fail: Option<ProbeItem>,
@@ -582,6 +585,7 @@ impl SessionOptions {
             workspace: None,
             accept_host_changes: false,
             probe_exe: None,
+            net_observer: None,
             #[cfg(test)]
             force_fail: None,
         }
@@ -770,7 +774,7 @@ impl Session {
         // Pushed after the job step, so teardown stops the proxy watchdog before the job is terminated.
         let mut net: Option<crate::netguard::NetHandle> = None;
         if let Some((mode, reason)) = net_plan {
-            match start_network(mode, reason, &job, &token, &ac, &lp_desktop, &env_block, &drive_root, &probe_exe) {
+            match start_network(mode, reason, &job, &token, &ac, &lp_desktop, &env_block, &drive_root, &probe_exe, opts.net_observer.clone()) {
                 Ok(mut guard) => {
                     let h = guard.handle();
                     let vars = h.env_vars();

@@ -99,6 +99,28 @@ pub enum Refusal {
     NoAddress,
 }
 
+/// One line of the diagnose-only broker log (without the time): the decision and `host:port`, the reason for a
+/// refusal or an error. Never the resolved address, a path, a header or a body.
+pub fn event_line(e: &Event) -> String {
+    match e {
+        Event::Allow { host, port, .. } => format!("ALLOW {host}:{port}"),
+        Event::Refuse { host, port, reason, .. } => {
+            let why = match reason {
+                Refusal::Address(_) => "the name resolves to a private, local or special address",
+                Refusal::NoAddress => "the name resolves to no address",
+            };
+            format!("REFUSE {host}:{port} {why}")
+        }
+        Event::Error { host, port, reason, .. } => {
+            let r: String = reason.chars().filter(|c| !c.is_control()).take(100).collect();
+            format!("ERROR {host}:{port} {r}")
+        }
+        Event::Dropped { pid } => format!("DROPPED client pid {pid} is not a process of the session"),
+        Event::BadFrame => "BADFRAME the request frame was not valid".to_string(),
+        Event::Busy => format!("BUSY more than {MAX_ACTIVE} connections"),
+    }
+}
+
 /// An address the broker may connect to: not private/loopback/link-local/CGNAT/multicast/reserved/unspecified/
 /// broadcast (IPv4 and IPv6, mapped and embedded IPv4 forms included, see `tunnel::ip_not_public`) and not one of
 /// the host's own interface addresses in any spelling.
@@ -400,6 +422,22 @@ fn accept_loop(ctx: &Arc<Ctx>, path: &[u16], sd: &SecDesc, first: Pipe) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_lines_hold_the_decision_and_host_port_only() {
+        let ip: IpAddr = "10.1.2.3".parse().unwrap();
+        let a = event_line(&Event::Allow { kind: b'C', host: "example.com".into(), port: 443 });
+        assert_eq!(a, "ALLOW example.com:443");
+        let r = event_line(&Event::Refuse { kind: b'C', host: "intranet.example".into(), port: 80, reason: Refusal::Address(ip) });
+        assert!(r.starts_with("REFUSE intranet.example:80 ") && r.contains("private") && !r.contains("10.1.2.3"), "{r}");
+        let n = event_line(&Event::Refuse { kind: b'H', host: "nx.invalid".into(), port: 80, reason: Refusal::NoAddress });
+        assert!(n.starts_with("REFUSE nx.invalid:80 ") && n.contains("no address"), "{n}");
+        let e = event_line(&Event::Error { kind: b'C', host: "example.com".into(), port: 443, reason: format!("timed out\r\n{}", "x".repeat(300)) });
+        assert!(e.starts_with("ERROR example.com:443 timed out") && !e.contains('\n') && e.len() < 150, "{e}");
+        assert!(event_line(&Event::Dropped { pid: 42 }).starts_with("DROPPED ") && event_line(&Event::Dropped { pid: 42 }).contains("42"));
+        assert!(event_line(&Event::BadFrame).starts_with("BADFRAME"));
+        assert!(event_line(&Event::Busy).starts_with("BUSY"));
+    }
 
     fn a(s: &str) -> SocketAddr {
         s.parse().unwrap()

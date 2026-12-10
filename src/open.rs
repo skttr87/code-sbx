@@ -577,6 +577,16 @@ pub(crate) fn seed_agent_files(dist: &Path, drive_root: &str, environment_facts:
     lines
 }
 
+/// The IDE network log: a file (with the F5 rotation: the previous launch's log is kept as .1, the one before as
+/// .2, the new launch starts empty) only in diagnose mode; otherwise no file at all.
+pub(crate) fn net_log_for(log_file: &Path, diagnose: bool) -> Arc<NetLog> {
+    if !diagnose {
+        return NetLog::with_cap(None, crate::netutil::IDE_NET_LOG_CAP);
+    }
+    crate::netutil::rotate_session_log(log_file);
+    NetLog::with_cap(Some(log_file), crate::netutil::IDE_NET_LOG_CAP)
+}
+
 /// Start everything, show the window, and tear everything down when it closes.
 pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     let dist = opts.dist_root.as_path();
@@ -588,6 +598,8 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     sopts.workspace = pick;
     sopts.accept_host_changes = opts.accept_host_changes;
     sopts.probe_exe = opts.probe_exe.clone();
+    // M012 Step 1B: the broker's decisions are observed (and logged) only in diagnose mode
+    sopts.net_observer = opts.diagnose.as_ref().map(|d| d.broker_observer());
     // F2 (6b): the old workspace\.ignore is removed on every launch, before the sandbox runs anything
     let ignore_note = crate::seed::remove_old_workspace_ignore(dist);
     let diag = opts.diagnose.clone();
@@ -685,10 +697,10 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     ));
     session.job.start_limit_reports(crate::job::limit_report_sink(security_log, warnings.notice_fn()));
 
+    // M012 Step 1B: network decisions (window, bridge, tunnel, broker) are written only in diagnose mode; a normal
+    // run keeps them in memory only and creates no ide-net.log (an old one is left as it is)
     let log_file = data_dir.join(NET_LOG_FILE);
-    // F5: the previous launch's log is kept as .1, the one before as .2, the new launch starts empty
-    crate::netutil::rotate_session_log(&log_file);
-    let net_log = NetLog::with_cap(Some(&log_file), crate::netutil::IDE_NET_LOG_CAP);
+    let net_log = net_log_for(&log_file, diag.is_some());
     if let Some(d) = &diag {
         net_log.set_tee_urls_reduced(d.net_copy());
         d.step("watcher, sweeper and limits started", t_seed.elapsed());
@@ -824,6 +836,32 @@ mod tests {
     use crate::env_host_tests::project_tmp;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn network_logs_are_files_only_in_diagnose_mode_and_a_normal_run_has_no_observer() {
+        let top = project_tmp(&format!("netlog-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let _g = crate::env_host_tests::TmpGuard(top.clone());
+        let file = top.join("data").join(NET_LOG_FILE);
+        // normal: lines are kept in memory only, no file and no folder is created, an old file is left as it is
+        let n = net_log_for(&file, false);
+        n.log("tunnel: CONNECT example.com:443 ok");
+        assert_eq!(n.recent().len(), 1);
+        assert!(!file.exists() && !top.join("data").exists());
+        std::fs::create_dir_all(top.join("data")).unwrap();
+        std::fs::write(&file, "old launch\n").unwrap();
+        let _ = net_log_for(&file, false);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old launch\n");
+        // diagnose: the file is written, the old one rotated to .1
+        let d = net_log_for(&file, true);
+        d.log("tunnel: CONNECT example.com:443 ok");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("CONNECT example.com:443"));
+        assert_eq!(std::fs::read_to_string(top.join("data").join("ide-net.log.1")).unwrap(), "old launch\n");
+        // the broker observer exists only for a diagnose run
+        let normal = OpenOptions::new(&top);
+        assert!(normal.diagnose.is_none());
+        assert!(normal.diagnose.as_ref().map(|d| d.broker_observer()).is_none());
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -1379,6 +1417,8 @@ mod host_tests {
         let exe = root().join("target").join("debug").join("code-sbx.exe");
         assert!(exe.is_file(), "build the bin first (cargo build): {}", exe.display());
         opts.probe_exe = Some(exe);
+        // ide-net.log is written in diagnose mode only (M012 Step 1B)
+        opts.diagnose = Some(Diagnose::start(&dist));
         opts.control.set_silent();
         let control = opts.control.clone();
         let dist2 = dist.clone();

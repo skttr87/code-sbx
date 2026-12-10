@@ -142,11 +142,12 @@ All paths are inside the code-sbx folder:
 Logs:
 
 - `data\security.log`: security events, resource use and limits.
-- `data\ide-net.log`: IDE network decisions; the two previous launches are kept as ide-net.log.1 and .2.
+- Network logs are written only in diagnose mode; a normal run writes none and keeps no network traffic record. An `ide-net.log` left by an older version is not touched.
+- `data\ide-net.log` (diagnose runs only): IDE network decisions; the two previous diagnose launches are kept as ide-net.log.1 and .2.
 - `data\host-changes.log`: the host changes code-sbx made.
 - `boundary-audit.log`: the agent boundary hook log, in `data\` and in `sandbox-data\`.
 - `data\sandbox-home\code-sbx\mcp-shell.log`: commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool.
-- Diagnose runs write their extra logs and report into `data\diagnose\<time>\` (the newest 3 are kept, none older than 7 days); `report` writes `data\report-<time>.txt` (the newest 5 are kept).
+- Diagnose runs write their extra logs and report into `data\diagnose\<time>\`, including `net-broker.log` (one line per network broker decision: time, ALLOW or REFUSE (or ERROR and similar), host and port, the reason of a refusal; no paths, headers, bodies or resolved addresses). The newest 3 folders are kept, none older than 7 days; `report` writes `data\report-<time>.txt` (the newest 5 are kept).
 - The raw logs in a diagnose folder are not redacted; only its `report.txt` is.
 - Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 

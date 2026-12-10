@@ -30,6 +30,11 @@ struct Rig {
 
 impl Rig {
     fn start(name: &str, net: TestNet, python: bool) -> Rig {
+        Self::start_observed(name, net, python, |_| None)
+    }
+
+    /// `observer` gets the dist folder and returns the broker observer (diagnose mode) or `None` (normal run).
+    fn start_observed(name: &str, net: TestNet, python: bool, observer: impl FnOnce(&Path) -> Option<crate::netbroker::Observer>) -> Rig {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let top = project_tmp(name);
         let _ = std::fs::remove_dir_all(&top);
@@ -49,6 +54,7 @@ impl Rig {
         let mut opts = SessionOptions::new(&dist);
         opts.accept_host_changes = true;
         opts.probe_exe = Some(bin);
+        opts.net_observer = observer(&dist);
         net_for_tests(net);
         let s = Session::start(&opts);
         net_for_tests(TestNet::Off);
@@ -513,6 +519,59 @@ fn host_net_a6_download_through_the_broker_vs_direct() {
 
 fn dir_bytes(d: &Path) -> u64 {
     std::fs::read_dir(d).map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+}
+
+// ------------------------------------------------------------------ acceptance 9: logs only in diagnose mode
+
+fn files_named(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(p),
+                Ok(t) if t.is_file() && e.file_name().to_string_lossy().contains(needle) => out.push(p),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "host: M012 acceptance 9, network logs only in diagnose mode (real sessions, internet)"]
+fn host_net_a9_network_logs_only_in_diagnose_mode() {
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    // a normal session (no observer): requests through the proxy leave no broker log and no ide-net.log
+    let r = Rig::start("m012-net-a9n", TestNet::Force(NetMode::Proxy), true);
+    let (c, o) = r.py("net.py", NET_SCRIPT, &["proxy", "example.com:443", "10.0.0.1:443"], 120);
+    println!("[A9] normal session (exit {c}): {}", o.trim().replace('\n', " | "));
+    assert_eq!(lines_of(&o, "PROXY").iter().map(|r| r[2]).collect::<Vec<_>>(), ["200", "403"], "{o}");
+    let data = r.dist.join("data");
+    assert!(files_named(&data, "net-broker").is_empty() && files_named(&data, "ide-net").is_empty(), "no network log in a normal run");
+    assert!(!data.join(crate::diagnose::DIAGNOSE_DIR).exists());
+    r.finish();
+
+    // a diagnose session: the broker log has an ALLOW and a REFUSE line (host:port, no address)
+    let diag = std::cell::RefCell::new(None);
+    let r = Rig::start_observed("m012-net-a9d", TestNet::Force(NetMode::Proxy), true, |dist| {
+        let d = crate::diagnose::Diagnose::start(dist);
+        let o = d.broker_observer();
+        *diag.borrow_mut() = Some(d);
+        Some(o)
+    });
+    let d = diag.borrow_mut().take().unwrap();
+    let dir = d.open_folder().expect("diagnose folder");
+    let (c, o) = r.py("net.py", NET_SCRIPT, &["proxy", "example.com:443", "10.0.0.1:443"], 120);
+    println!("[A9] diagnose session (exit {c}): {}", o.trim().replace('\n', " | "));
+    let text = std::fs::read_to_string(dir.join(crate::diagnose::BROKER_LOG)).unwrap();
+    println!("[A9] {}:\n{text}", crate::diagnose::BROKER_LOG);
+    assert!(text.lines().any(|l| l.contains(" ALLOW example.com:443")), "{text}");
+    assert!(text.lines().any(|l| l.contains(" REFUSE 10.0.0.1:443 ")), "{text}");
+    assert!(!text.contains("HTTP/1.1") && !text.contains("Host:"), "{text}");
+    r.finish();
 }
 
 // ------------------------------------------------------------------ PowerShell

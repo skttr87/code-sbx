@@ -7,7 +7,9 @@
 //! The raw logs stay in the folder (useful locally, NOT redacted); on close the redacted report (with these
 //! logs) is written into it as `report.txt` and opened in Notepad. The folder is not opened: attach only
 //! `report.txt`. The `ide-net.log` copy has URL paths and queries dropped (host only); bare request paths in
-//! its lines are not cut, so only the report is safe to attach.
+//! its lines are not cut, so only the report is safe to attach. `net-broker.log` (M012 Step 1B) has one line per
+//! network broker decision (time, ALLOW/REFUSE/ERROR/DROPPED/BUSY/BADFRAME, host:port, the reason of a refusal); no
+//! resolved address, path, header or body. A normal run writes no network log at all.
 //!
 //! At the start, diagnose folders older than 7 days, and all but the newest 3, are removed. Only folders
 //! with our name pattern are touched, and no link is ever followed.
@@ -18,9 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::netbroker::{Event, Observer, event_line};
 use crate::netutil::{NetLog, local_stamp};
 
 pub const DIAGNOSE_DIR: &str = "diagnose";
+/// The broker log inside a diagnose folder (written only in diagnose mode).
+pub const BROKER_LOG: &str = "net-broker.log";
 pub const KEEP_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const KEEP_COUNT: usize = 3;
 /// Interval of the usage line in diagnose mode.
@@ -101,8 +106,12 @@ struct State {
     log: Option<Arc<NetLog>>,
     net: Option<Arc<NetLog>>,
     security: Option<Arc<NetLog>>,
+    /// `net-broker.log`: the network broker's decisions (host:port only)
+    broker: Option<Arc<NetLog>>,
     /// lines from before the folder exists
     early: Vec<String>,
+    /// broker lines from before the folder exists (the launch self-check runs first)
+    broker_early: Vec<String>,
 }
 
 /// One diagnose run: the folder, its logs and the launch clock.
@@ -120,7 +129,7 @@ impl Diagnose {
         let d = Arc::new(Self {
             data_dir,
             t0: Instant::now(),
-            state: Mutex::new(State { dir: None, log: None, net: None, security: None, early: Vec::new() }),
+            state: Mutex::new(State { dir: None, log: None, net: None, security: None, broker: None, early: Vec::new(), broker_early: Vec::new() }),
         });
         d.note("diagnose mode start");
         if !removed.is_empty() {
@@ -148,10 +157,15 @@ impl Diagnose {
         }
         let mk = |name: &str| NetLog::with_cap(Some(&dir.join(name)), LOG_CAP);
         let (log, net, security) = (mk("diagnose.log"), mk("ide-net.log"), mk("security.log"));
+        let broker = mk(BROKER_LOG);
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for l in s.early.drain(..) {
             log.log(&l);
         }
+        for l in s.broker_early.drain(..) {
+            broker.log(&l);
+        }
+        s.broker = Some(broker);
         s.dir = Some(dir.clone());
         s.log = Some(log);
         s.net = Some(net);
@@ -176,6 +190,29 @@ impl Diagnose {
     /// Copy target of `security.log` (usage lines every minute, boxes, limits).
     pub fn security_copy(&self) -> Option<Arc<NetLog>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).security.clone()
+    }
+
+    /// The observer for the network broker: one stamped line per decision (kept in memory until the folder exists).
+    /// Only diagnose mode makes one; a normal run attaches none, so it records no network traffic.
+    pub fn broker_observer(self: &Arc<Self>) -> Observer {
+        let d = self.clone();
+        Arc::new(move |e: &Event| d.broker_note(&event_line(e)))
+    }
+
+    fn broker_note(&self, text: &str) {
+        let line = format!("{} {text}", local_stamp());
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match s.broker.clone() {
+            Some(l) => {
+                drop(s);
+                l.log(&line);
+            }
+            None => {
+                if s.broker_early.len() < 1000 {
+                    s.broker_early.push(line);
+                }
+            }
+        }
     }
 
     /// A line with a time stamp (kept in memory until the folder exists).
@@ -267,6 +304,28 @@ mod tests {
             assert!(!junction.exists() && target.join("precious.txt").is_file());
         }
         assert!(prune(&top.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn the_broker_observer_writes_one_stamped_line_per_event_into_the_diagnose_folder() {
+        use crate::netbroker::{Event, Refusal};
+        let top = crate::env_host_tests::project_tmp(&format!("diag-broker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let _g = crate::env_host_tests::TmpGuard(top.clone());
+        let d = Diagnose::start(&top);
+        let obs = d.broker_observer();
+        // an event before the folder exists is kept and written once the folder is made
+        obs(&Event::Refuse { kind: b'C', host: "10.0.0.1".into(), port: 443, reason: Refusal::Address("10.0.0.1".parse().unwrap()) });
+        let dir = d.open_folder().unwrap();
+        obs(&Event::Allow { kind: b'C', host: "example.com".into(), port: 443 });
+        let text = fs::read_to_string(dir.join(BROKER_LOG)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains(" REFUSE 10.0.0.1:443 ") && lines[1].ends_with(" ALLOW example.com:443"), "{text}");
+        // the stamp comes first: `YYYY-MM-DD HH:MM:SS.mmm +HH:MM `
+        assert!(lines[1].as_bytes()[4] == b'-' && lines[1].as_bytes()[19] == b'.', "{text}");
+        // never written outside the diagnose folder
+        assert!(!top.join("data").join("net-broker.log").exists() && !top.join("data").join("ide-net.log").exists());
     }
 
     #[test]
