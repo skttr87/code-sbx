@@ -309,6 +309,16 @@ pub fn process_sddl_for_tests(s: Option<&str>) {
     *PROCESS_SDDL_FOR_TESTS.lock().unwrap() = s.map(str::to_string);
 }
 
+/// Host tests only (R1): process mitigation policy flags (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, first
+/// DWORD64) for every spawn; 0 = none.
+#[cfg(test)]
+static MITIGATION_FOR_TESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub fn mitigation_for_tests(flags: u64) {
+    MITIGATION_FOR_TESTS.store(flags, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Capability SID of a named capability via `DeriveCapabilitySidsFromName`; every allocation of the
 /// call is freed (group SIDs, extra capability SIDs, both arrays), the returned SID is `LocalFree`d on drop.
 fn derive_capability_sid(name: &str) -> Result<OwnedSid, String> {
@@ -420,6 +430,12 @@ pub fn spawn_restricted_in_appcontainer(
     if opts.pseudo_console.is_some() {
         attr_count += 1;
     }
+    #[cfg(test)]
+    let mitigation: [u64; 1] = [MITIGATION_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst)];
+    #[cfg(test)]
+    if mitigation[0] != 0 {
+        attr_count += 1;
+    }
 
     let mut attrs = ProcThreadAttrList::allocate(attr_count)?;
     // SAFETY (all updates): each value's storage (sec_caps, job_handle_storage, handle_list_storage, the HPCON
@@ -436,6 +452,12 @@ pub fn spawn_restricted_in_appcontainer(
     let lpac_opt_out: u32 = ALL_APPLICATION_PACKAGES_OPT_OUT;
     if lpac {
         unsafe { attrs.update(ALL_APPLICATION_PACKAGES_POLICY_ATTRIBUTE, (&raw const lpac_opt_out).cast(), 4)? };
+    }
+
+    #[cfg(test)]
+    if mitigation[0] != 0 {
+        // 0x20007 = PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
+        unsafe { attrs.update(0x0002_0007, mitigation.as_ptr().cast(), 8)? };
     }
 
     let job_handle_storage: [HANDLE; 1] = [opts.job.unwrap_or(null_mut())];

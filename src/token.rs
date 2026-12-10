@@ -252,7 +252,58 @@ pub fn create_restricted_token(ac_sid: &OwnedSid) -> Result<OwnedHandle, String>
     if !deny_ok {
         return Err("logon SID is not deny-only in the restricted token".to_string());
     }
+    #[cfg(test)]
+    let new = apply_test_tweak(new, ac_sid)?;
     Ok(new)
+}
+
+/// Host tests only (R1): extra token tweaks, `;`-separated: `maxpriv` (DISABLE_MAX_PRIVILEGE),
+/// `il:untrusted`, `restrict:<sid>,<sid>` (restricting SIDs; `ac` = the AppContainer SID).
+#[cfg(test)]
+static TOKEN_TWEAK_FOR_TESTS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+#[cfg(test)]
+pub fn token_tweak_for_tests(s: &str) {
+    *TOKEN_TWEAK_FOR_TESTS.lock().unwrap() = s.to_string();
+}
+
+#[cfg(test)]
+fn apply_test_tweak(mut tok: OwnedHandle, ac_sid: &OwnedSid) -> Result<OwnedHandle, String> {
+    let spec = TOKEN_TWEAK_FOR_TESTS.lock().unwrap().clone();
+    for part in spec.split(';').filter(|p| !p.is_empty()) {
+        if part == "il:untrusted" {
+            let sid = crate::appcontainer::sid_from_string("S-1-16-0")?;
+            let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid.as_psid(), Attributes: 0x20 } };
+            let ok = unsafe {
+                SetTokenInformation(tok.as_raw(), TokenIntegrityLevel, (&raw const label).cast(), size_of::<TOKEN_MANDATORY_LABEL>() as u32 + 12)
+            };
+            if ok == 0 {
+                return Err(format!("tweak il:untrusted: {}", last_win32_error()));
+            }
+            continue;
+        }
+        let (flags, sids): (u32, Vec<OwnedSid>) = if part == "maxpriv" {
+            (1, Vec::new())
+        } else if let Some(list) = part.strip_prefix("restrict:") {
+            let mut v = Vec::new();
+            for s in list.split(',') {
+                v.push(if s == "ac" { crate::appcontainer::sid_from_string(&ac_sid.to_string_sid()?)? } else { crate::appcontainer::sid_from_string(s)? });
+            }
+            (0, v)
+        } else {
+            return Err(format!("unknown tweak {part}"));
+        };
+        let rs: Vec<SID_AND_ATTRIBUTES> = sids.iter().map(|s| SID_AND_ATTRIBUTES { Sid: s.as_psid(), Attributes: 0 }).collect();
+        let mut new: HANDLE = null_mut();
+        let ok = unsafe {
+            CreateRestrictedToken(tok.as_raw(), flags, 0, null(), 0, null(), rs.len() as u32, if rs.is_empty() { null() } else { rs.as_ptr() }, &raw mut new)
+        };
+        if ok == 0 {
+            return Err(format!("tweak {part}: CreateRestrictedToken {}", last_win32_error()));
+        }
+        tok = OwnedHandle::from_raw(new).ok_or("null token")?;
+    }
+    Ok(tok)
 }
 
 #[cfg(test)]

@@ -38,6 +38,10 @@ pub mod probe;
 pub mod pylauncher;
 pub mod reh_patch;
 pub mod relay;
+#[cfg(test)]
+mod s40_tests;
+#[cfg(test)]
+mod r1_tests;
 pub mod report;
 pub mod safefs;
 pub mod seed;
