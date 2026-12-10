@@ -672,6 +672,7 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
             session.station_name
         ));
     }
+    security_log.log(&format!("{} {}", crate::netutil::local_stamp(), crate::appcontainer::token_mode_line()));
     // M011 Step 2b (M4): limit warnings and hard-limit refusals -> security.log line + IDE banner (rate limited)
     security_log.log(&crate::job::format_limits_line(
         &crate::netutil::local_stamp(),

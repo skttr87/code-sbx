@@ -5,7 +5,7 @@
 //! (see `mcp_seed`); it runs with the sandbox token, in our job, on our desktop.
 //!
 //! * Fail-closed start: AppContainer token, and the process is in a job with KILL_ON_JOB_CLOSE and
-//!   DIE_ON_UNHANDLED_EXCEPTION, no breakaway, UI limits 0xFB; otherwise it refuses (exit 3).
+//!   DIE_ON_UNHANDLED_EXCEPTION, no breakaway, UI limits 0xFF; otherwise it refuses (exit 3).
 //! * Tools `run` (PowerShell 5.1, `-EncodedCommand`, UTF-8 output) and `run_cmd` (`cmd /d /s /c`):
 //!   plain CreateProcess (no desktop given, environment inherited, no window, stdin closed),
 //!   stdout and stderr capped at 1 MiB each, timeout default 120 s (max 600 s) with a tree kill.
@@ -1509,7 +1509,7 @@ mod host_tests {
         // log: start check and calls, no output contents
         let log = std::fs::read_to_string(Logger::log_path(&home)).expect("the server wrote its log");
         println!("{log}");
-        assert!(log.contains("start-check OK") && log.contains("appcontainer=1") && log.contains("ui=0xFB"), "{log}");
+        assert!(log.contains("start-check OK") && log.contains("appcontainer=1") && log.contains("ui=0xFF"), "{log}");
         assert!(log.contains("tool=run ") && log.contains("tool=run_cmd ") && log.contains("timed_out=true"), "{log}");
         assert!(!log.contains("cmd-ok\r") && !log.contains("stdout:"), "no output contents in the log");
 

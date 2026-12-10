@@ -56,6 +56,7 @@ fn m008_file_grants_and_host_isolation_on_the_session_path() {
     fs::create_dir_all(&mock).unwrap();
     fs::write(mock.join("host_secret.txt"), "HOST_SECRET_DATA").unwrap();
 
+    code_sbx::session::provision_test_conpty(&dist, Path::new(env!("CARGO_MANIFEST_DIR"))).expect("test conpty");
     let mut opts = SessionOptions::new(&dist);
     opts.accept_host_changes = true;
     opts.probe_exe = Some(PathBuf::from(BIN));
@@ -105,6 +106,7 @@ fn m008_job_kill_ends_descendants_and_releases_file_locks() {
     let dist = top.join("dist");
     fs::create_dir_all(&dist).unwrap();
 
+    code_sbx::session::provision_test_conpty(&dist, Path::new(env!("CARGO_MANIFEST_DIR"))).expect("test conpty");
     let mut opts = SessionOptions::new(&dist);
     opts.accept_host_changes = true;
     opts.probe_exe = Some(PathBuf::from(BIN));

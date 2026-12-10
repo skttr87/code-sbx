@@ -237,8 +237,102 @@ pub(crate) fn inherit_list(inherit: &[HANDLE], stdio: Option<(HANDLE, HANDLE, HA
     out
 }
 
+/// The `PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY` attribute (0x2000F).
+const ALL_APPLICATION_PACKAGES_POLICY_ATTRIBUTE: usize = 0x0002_000F;
+/// `PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT`: the process token drops ALL APPLICATION PACKAGES
+/// (Less Privileged AppContainer, LPAC).
+const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
+
+/// Named capabilities of the sandbox token besides `internetClient` (S37 variant A, measured). The set that
+/// keeps PowerShell 5.1, node, git, python and the IDE working under LPAC. `lpacClipboard` is NOT in it: with
+/// it (or without LPAC) a ConPTY focus-in report opens the host clipboard to every process on that console.
+pub const LPAC_CAPABILITY_NAMES: [&str; 13] = [
+    "registryRead",
+    "lpacAppExperience",
+    "lpacCryptoServices",
+    "lpacIdentityServices",
+    "lpacInstrumentation",
+    "lpacPnPNotifications",
+    "lpacSessionManagement",
+    "lpacServicesManagement",
+    "lpacEnterprisePolicyChangeNotifications",
+    "lpacWebPlatform",
+    "lpacMedia",
+    "lpacPrinting",
+    "lpacCom",
+];
+
+/// Number of capabilities in the sandbox token: `internetClient` plus [`LPAC_CAPABILITY_NAMES`].
+pub const SANDBOX_CAPABILITY_COUNT: usize = 1 + LPAC_CAPABILITY_NAMES.len();
+
+/// The one line logged per session for the token mode.
+pub fn token_mode_line() -> String {
+    format!("sandbox token: LPAC, {SANDBOX_CAPABILITY_COUNT} capabilities")
+}
+
+/// Host tests only: spawn without the LPAC opt-out (the BASE comparison of the clipboard leak).
+#[cfg(test)]
+static LPAC_DISABLED_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Host tests only: `true` removes the LPAC opt-out from every spawn (and nothing else).
+#[cfg(test)]
+pub fn disable_lpac_for_tests(off: bool) {
+    LPAC_DISABLED_FOR_TESTS.store(off, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Capability SID of a named capability via `DeriveCapabilitySidsFromName`; every allocation of the
+/// call is freed (group SIDs, extra capability SIDs, both arrays), the returned SID is `LocalFree`d on drop.
+fn derive_capability_sid(name: &str) -> Result<OwnedSid, String> {
+    use windows_sys::Win32::Security::DeriveCapabilitySidsFromName;
+    let w = to_wide(name);
+    let (mut gs, mut cs): (*mut PSID, *mut PSID) = (null_mut(), null_mut());
+    let (mut gn, mut cn) = (0u32, 0u32);
+    let ok = unsafe { DeriveCapabilitySidsFromName(w.as_ptr(), &raw mut gs, &raw mut gn, &raw mut cs, &raw mut cn) };
+    if ok == 0 {
+        return Err(format!("DeriveCapabilitySidsFromName({name}) failed: {}", last_win32_error()));
+    }
+    // SAFETY: on success `gs`/`cs` point to arrays of `gn`/`cn` LocalAlloc'd SID pointers (the arrays are
+    // LocalAlloc'd too); each is read once and freed exactly once (the first capability SID is handed on).
+    unsafe {
+        let mut first: PSID = null_mut();
+        if !cs.is_null() {
+            for i in 0..cn as usize {
+                let p = *cs.add(i);
+                if i == 0 {
+                    first = p;
+                } else if !p.is_null() {
+                    LocalFree(p);
+                }
+            }
+            LocalFree(cs.cast());
+        }
+        if !gs.is_null() {
+            for i in 0..gn as usize {
+                let p = *gs.add(i);
+                if !p.is_null() {
+                    LocalFree(p);
+                }
+            }
+            LocalFree(gs.cast());
+        }
+        if first.is_null() {
+            return Err(format!("DeriveCapabilitySidsFromName({name}) returned no capability SID"));
+        }
+        OwnedSid::from_local_free(first)
+    }
+}
+
+/// The capability SIDs of the sandbox token (`internetClient` first), owned so they outlive the spawn call.
+fn sandbox_capability_sids() -> Result<Vec<OwnedSid>, String> {
+    let mut v = Vec::with_capacity(SANDBOX_CAPABILITY_COUNT);
+    v.push(OwnedSid::well_known(WinCapabilityInternetClientSid)?);
+    for n in LPAC_CAPABILITY_NAMES {
+        v.push(derive_capability_sid(n)?);
+    }
+    Ok(v)
+}
 /// Spawn a suspended child with `CreateProcessAsUserW(restricted token)` inside the `CodeSbx.Cmd`
-/// AppContainer (capability `internetClient`). The caller resumes the main thread.
+/// Less Privileged AppContainer (LPAC, capabilities `internetClient` + [`LPAC_CAPABILITY_NAMES`]). The caller resumes the main thread.
 /// `desktop` is `STARTUPINFOW.lpDesktop` (`station\desktop`); `None` inherits the parent's.
 pub fn spawn_restricted_in_appcontainer(
     token: &OwnedHandle,
@@ -246,15 +340,15 @@ pub fn spawn_restricted_in_appcontainer(
     desktop: Option<&str>,
     opts: &RestrictedSpawnOptions<'_>,
 ) -> Result<SpawnedProcess, String> {
-    let inet = OwnedSid::well_known(WinCapabilityInternetClientSid)?;
-    let mut cap_attrs = [SID_AND_ATTRIBUTES {
-        Sid: inet.as_psid(),
-        Attributes: SE_GROUP_ENABLED as u32,
-    }];
+    let cap_sids = sandbox_capability_sids()?;
+    let mut cap_attrs: Vec<SID_AND_ATTRIBUTES> = cap_sids
+        .iter()
+        .map(|s| SID_AND_ATTRIBUTES { Sid: s.as_psid(), Attributes: SE_GROUP_ENABLED as u32 })
+        .collect();
     let sec_caps = SECURITY_CAPABILITIES {
         AppContainerSid: ac_sid.as_psid(),
         Capabilities: cap_attrs.as_mut_ptr(),
-        CapabilityCount: 1,
+        CapabilityCount: cap_attrs.len() as u32,
         Reserved: 0,
     };
 
@@ -262,7 +356,14 @@ pub fn spawn_restricted_in_appcontainer(
     // inheritable host handle)
     let mut handle_list_storage = inherit_list(opts.inherit_handles, opts.stdio);
 
+    #[cfg(test)]
+    let lpac = !LPAC_DISABLED_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(test))]
+    let lpac = true;
     let mut attr_count = 1u32;
+    if lpac {
+        attr_count += 1;
+    }
     if opts.job.is_some() {
         attr_count += 1;
     }
@@ -282,6 +383,12 @@ pub fn spawn_restricted_in_appcontainer(
             (&raw const sec_caps).cast(),
             size_of::<SECURITY_CAPABILITIES>(),
         )?;
+    }
+
+    // Less Privileged AppContainer: opt out of ALL APPLICATION PACKAGES
+    let lpac_opt_out: u32 = ALL_APPLICATION_PACKAGES_OPT_OUT;
+    if lpac {
+        unsafe { attrs.update(ALL_APPLICATION_PACKAGES_POLICY_ATTRIBUTE, (&raw const lpac_opt_out).cast(), 4)? };
     }
 
     let job_handle_storage: [HANDLE; 1] = [opts.job.unwrap_or(null_mut())];
@@ -404,6 +511,49 @@ mod restricted_spawn_tests {
         assert_eq!(inherit_list(&[], Some((null_mut(), INVALID_HANDLE_VALUE, h(16)))), vec![h(16)]);
         assert!(inherit_list(&[], None).is_empty());
         assert!(inherit_list(&[], Some((null_mut(), null_mut(), INVALID_HANDLE_VALUE))).is_empty());
+    }
+
+    #[test]
+    fn capability_list_is_exactly_s37_variant_a_and_never_the_clipboard() {
+        assert_eq!(
+            LPAC_CAPABILITY_NAMES,
+            [
+                "registryRead",
+                "lpacAppExperience",
+                "lpacCryptoServices",
+                "lpacIdentityServices",
+                "lpacInstrumentation",
+                "lpacPnPNotifications",
+                "lpacSessionManagement",
+                "lpacServicesManagement",
+                "lpacEnterprisePolicyChangeNotifications",
+                "lpacWebPlatform",
+                "lpacMedia",
+                "lpacPrinting",
+                "lpacCom",
+            ]
+        );
+        assert_eq!(SANDBOX_CAPABILITY_COUNT, 14);
+        assert!(LPAC_CAPABILITY_NAMES.iter().all(|n| !n.to_ascii_lowercase().contains("clipboard")));
+        assert_eq!(token_mode_line(), "sandbox token: LPAC, 14 capabilities");
+        assert_eq!(ALL_APPLICATION_PACKAGES_POLICY_ATTRIBUTE, 0x2000F);
+        assert_eq!(ALL_APPLICATION_PACKAGES_OPT_OUT, 1);
+    }
+
+    #[test]
+    fn capability_sids_derive_distinct_and_free_cleanly() {
+        let sids = sandbox_capability_sids().expect("sids");
+        assert_eq!(sids.len(), SANDBOX_CAPABILITY_COUNT);
+        let strs: Vec<String> = sids.iter().map(|s| s.to_string_sid().expect("string sid")).collect();
+        let mut sorted = strs.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), strs.len(), "{strs:?}");
+        assert_eq!(strs[0], "S-1-15-3-1", "internetClient first");
+        assert!(strs[1..].iter().all(|s| s.starts_with("S-1-15-3-")), "{strs:?}");
+        // a clipboard capability would be a different SID: it must not be among them
+        let clip = derive_capability_sid("lpacClipboard").expect("clip sid").to_string_sid().unwrap();
+        assert!(!strs.contains(&clip));
     }
 
     #[test]

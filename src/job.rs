@@ -33,7 +33,7 @@ use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOBOBJECT_BASIC_PROCESS_ID_LIST,
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
-    JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
@@ -43,16 +43,18 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::{OwnedHandle, last_win32_error};
 
-/// UI restrictions of the sandbox job: HANDLES | READCLIPBOARD | SYSTEMPARAMETERS | DISPLAYSETTINGS
-/// | GLOBALATOMS | DESKTOP | EXITWINDOWS (exactly 0xFB).
+/// UI restrictions of the sandbox job: HANDLES | READCLIPBOARD | WRITECLIPBOARD | SYSTEMPARAMETERS |
+/// DISPLAYSETTINGS | GLOBALATOMS | DESKTOP | EXITWINDOWS (exactly 0xFF). WRITECLIPBOARD also keeps
+/// sandbox-written text off the shared private station clipboard (it outlives sessions).
 pub const SANDBOX_UI_LIMITS: u32 = JOB_OBJECT_UILIMIT_HANDLES
     | JOB_OBJECT_UILIMIT_READCLIPBOARD
+    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
     | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
     | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
     | JOB_OBJECT_UILIMIT_GLOBALATOMS
     | JOB_OBJECT_UILIMIT_DESKTOP
     | JOB_OBJECT_UILIMIT_EXITWINDOWS;
-const _: () = assert!(SANDBOX_UI_LIMITS == 0xFB);
+const _: () = assert!(SANDBOX_UI_LIMITS == 0xFF);
 
 /// Limit flags of the sandbox job: no breakaway of any kind.
 pub const SANDBOX_LIMIT_FLAGS: u32 =
@@ -673,7 +675,7 @@ fn port_loop(port: usize, job: usize, shared: Arc<PortShared>) {
     }
 }
 
-/// One job per launch: kill on close, no breakaway, die on unhandled exception, UI limits 0xFB,
+/// One job per launch: kill on close, no breakaway, die on unhandled exception, UI limits 0xFF,
 /// and a completion-port thread that sets the hard-error mode on every new process.
 pub struct SandboxJob {
     handle: OwnedHandle,
@@ -1380,8 +1382,8 @@ for c in kids:
     const PS: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
 
     #[test]
-    fn ui_limits_are_0xfb() {
-        assert_eq!(SANDBOX_UI_LIMITS, 0xFB);
+    fn ui_limits_are_0xff() {
+        assert_eq!(SANDBOX_UI_LIMITS, 0xFF);
     }
 
     #[test]

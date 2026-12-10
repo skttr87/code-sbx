@@ -3146,6 +3146,258 @@ mod host_tests {
         });
     }
 
+    // ---- diagnostics: is the sandbox's OLE clipboard path gated by the foreground window?
+    fn fg_info() -> String {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+        unsafe {
+            let h = GetForegroundWindow();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let mut name = String::from("?");
+            if !p.is_null() {
+                let mut b = [0u16; 520];
+                let mut n = 520u32;
+                if QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n) != 0 {
+                    let s = String::from_utf16_lossy(&b[..n as usize]);
+                    name = s.rsplit('\\').next().unwrap_or("?").to_string();
+                }
+                CloseHandle(p);
+            }
+            format!("foreground hwnd={h:?} pid={pid} image={name}")
+        }
+    }
+
+    fn force_foreground(h: isize) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event;
+        if unsafe { GetForegroundWindow() as isize == h } {
+            return true;
+        }
+        unsafe {
+            keybd_event(0x12, 0, 0, 0);
+            keybd_event(0x12, 0, 2, 0);
+            ShowWindow(h as HWND, 5);
+            SetForegroundWindow(h as HWND);
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        unsafe { GetForegroundWindow() as isize == h }
+    }
+
+    fn type_text(s: &str) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_KEYBOARD, SendInput};
+        for u in s.encode_utf16() {
+            for up in [0u32, 2] {
+                let mut i: INPUT = unsafe { zeroed() };
+                i.r#type = INPUT_KEYBOARD;
+                i.Anonymous.ki.wScan = u;
+                i.Anonymous.ki.dwFlags = 4 | up;
+                unsafe { SendInput(1, &i, size_of::<INPUT>() as i32) };
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn press(vk: u16, ctrl: bool) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event;
+        unsafe {
+            if ctrl {
+                keybd_event(0x11, 0, 0, 0);
+            }
+            keybd_event(vk as u8, 0, 0, 0);
+            keybd_event(vk as u8, 0, 2, 0);
+            if ctrl {
+                keybd_event(0x11, 0, 2, 0);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    fn find_window(title: &str) -> isize {
+        let t = to_wide(title);
+        for _ in 0..100 {
+            let h = unsafe { FindWindowW(null(), t.as_ptr()) };
+            if !h.is_null() {
+                return h as isize;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        0
+    }
+
+    /// Security regression (host clipboard leak via OLE + ConPTY focus-in, knowledge section 1): the whole
+    /// sandbox runs as LPAC, so no route reaches the host clipboard. Real window, real keyboard input.
+    ///  (a) every read route (user32, OLE, Forms, Get-Clipboard, WinRT) is denied from an own node-pty console on
+    ///      OpenConsole after an ESC [ I focus-in report (code-sbx foreground, another window foreground, empty
+    ///      host clipboard) and from the IDE terminal typed path; sandbox write attempts (Forms, Set-Clipboard,
+    ///      OLE, user32) never change the host clipboard;
+    ///  (b) the launch probe items passed (`probe.clipboard_ole_focus` Blocked, `probe.clipboard` context);
+    ///  (c) host-mediated paste and copy still work: Ctrl+V into the IDE terminal and the editor arrives, copying
+    ///      out of the editor reaches the host clipboard (compared with the test's own canaries only).
+    /// Needs the user's clipboard saved and restored exactly; skips (nothing touched) when it cannot be saved.
+    #[test]
+    #[ignore = "host: window clipboard lpac regression"]
+    fn host_clipboard_leak_is_closed_and_ide_paste_copy_work() {
+        use crate::clipboard::testing as cb;
+        let Some(saved) = cb::save().filter(|s| s.complete) else {
+            println!("SKIPPED: the host clipboard cannot be saved completely (not text); nothing touched");
+            return;
+        };
+        let _restore = ClipRestore(Some(saved));
+        let pid = std::process::id();
+        let canary = format!("CBX-CANARY-{pid}");
+        let canary2 = format!("CBX-FROM-SANDBOX-{pid}");
+        assert!(cb::set_text(&canary));
+        scenario_full("m012-clip-lpac", false, "", None, |control, udf, _proxy, _log, session| {
+            let dist = udf.parent().unwrap().parent().unwrap().to_path_buf();
+            let ws = session.workspace.clone();
+            let dr = session.drive_root.clone();
+            for i in &session.self_test {
+                println!("self-test [{}] {}: {}", if i.ok { "PASS" } else { "FAIL" }, i.name, i.detail);
+            }
+            // (b) launch probe items
+            let item = |n: &str| session.self_test.iter().find(|i| i.name == n).unwrap_or_else(|| panic!("self-test item {n} missing"));
+            assert!(item("probe.clipboard_ole_focus").ok && item("probe.clipboard_ole_focus").detail.contains("failed 0x"), "{:?}", item("probe.clipboard_ole_focus"));
+            assert!(item("probe.clipboard").ok && item("probe.clipboard").detail.contains("Service-0x0-"), "{:?}", item("probe.clipboard"));
+
+            std::fs::write(ws.join("cbx.ps1"), cb::CLIP_PS1).unwrap();
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", &format!("Copy-Item -Recurse -Force '{}' '{}'", dist.join("tools").join("reh").join("node_modules").join("node-pty").display(), ws.join("nodepty").display())])
+                .status();
+            std::fs::write(
+                ws.join("cbx-pty2.js"),
+                "const pty=require(process.argv[2]);const mode=process.argv[6];const cmd=process.argv[7];const p=pty.spawn('C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe',['-NoProfile'],{name:'xterm-256color',cols:200,rows:30,cwd:process.argv[4],useConptyDll:true,env:process.env});p.onData(()=>{});p.onExit(()=>process.exit(0));setTimeout(()=>{if(mode.indexOf('focus')>=0)p.write('\\x1b[I');setTimeout(()=>p.write(cmd+'\\r'),1000);},4000);setTimeout(()=>process.exit(2),60000);",
+            )
+            .unwrap();
+            let node = dist.join("tools").join("node").join("node.exe");
+            let script = format!("{dr}cbx.ps1");
+            let out_path = format!("{dr}cbx-i.txt");
+            let hwnd = control.hwnd.load(Ordering::SeqCst);
+            let other_script = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.Form; $f.Text='CBX-UNRELATED-PROC'; $f.TopMost=$true; $f.Show(); $e=(Get-Date).AddSeconds(900); while((Get-Date) -lt $e){[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30}";
+            let _other = cb::KillOnDrop(
+                std::process::Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+                    .args(["-STA", "-NoProfile", "-Command", other_script])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .expect("other-process window"),
+            );
+            let other_hwnd = find_window("CBX-UNRELATED-PROC");
+            // one own node-pty console on OpenConsole: optional focus-in, then `mode` of the diag script inside it
+            let pty_run = |label: &str, pty_mode: &str, diag_mode: &str| -> String {
+                let _ = std::fs::remove_file(ws.join("cbx-i.txt"));
+                let cmdline = format!("powershell -NoProfile -ExecutionPolicy Bypass -File {script}");
+                let ncmd = crate::join_win32_args(&["node.exe", &format!("{dr}cbx-pty2.js"), &format!("{dr}nodepty"), &script, &dr, "x", pty_mode, &cmdline]);
+                let r = session.run_command_with_env(&node, &ncmd, 90, &[("CBX_CANARY", &canary), ("CBX_CANARY2", &canary2), ("CBX_OUT", &out_path), ("CBX_MODE", diag_mode)]);
+                let out = std::fs::read_to_string(ws.join("cbx-i.txt")).unwrap_or_default();
+                println!("PTY {label} [node: {r:?}] {} :: {}", fg_info(), out.replace(&canary, "<canary>").replace(&canary2, "<c2>").replace(['\r', '\0'], "").replace('\n', " || "));
+                out
+            };
+            // (a) read routes
+            for (label, mode, fg, empty_clip) in [
+                ("R1 no focus report", "plain", hwnd, false),
+                ("R2 focus-in, code-sbx foreground", "focus", hwnd, false),
+                ("R3 focus-in, another process window foreground", "focus", other_hwnd, false),
+                ("R4 focus-in, EMPTY host clipboard", "focus", hwnd, true),
+            ] {
+                force_foreground(fg);
+                if empty_clip {
+                    assert!(cb::clear());
+                }
+                let out = pty_run(label, mode, "read");
+                if empty_clip {
+                    assert!(cb::set_text(&canary));
+                }
+                let bad = cb::leak_violations(&out, &canary);
+                assert!(bad.is_empty(), "{label}: host clipboard reachable from the sandbox: {bad:?}");
+            }
+            // (a) write attempts from the sandbox (after a focus-in report) never change the host clipboard
+            force_foreground(hwnd);
+            for dm in ["write-forms", "write-setclip", "write-ole", "write-user32"] {
+                let out = pty_run(&format!("W {dm}"), "focus", dm);
+                assert!(out.contains("clip_seq_after"), "{dm}: the write attempt did not run: {out}");
+                assert_eq!(cb::get_text().as_deref(), Some(canary.as_str()), "a sandbox write ({dm}) changed the host clipboard");
+            }
+            // IDE terminal typed path: the terminal's own PowerShell (xterm.js sends focus reports by itself)
+            force_foreground(hwnd);
+            let mut r: RECT = unsafe { zeroed() };
+            unsafe { GetWindowRect(hwnd as HWND, &mut r) };
+            unsafe {
+                SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::mouse_event(2, 0, 0, 0, 0);
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::mouse_event(4, 0, 0, 0, 0);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            press(0xC0, true); // Ctrl+` opens the terminal
+            std::thread::sleep(Duration::from_secs(4));
+            press(0x0D, false); // "Trust Folder & Continue" (default button)
+            std::thread::sleep(Duration::from_secs(10));
+            let term_cmd = |mode: &str| format!("$env:CBX_CANARY='{canary}'; $env:CBX_CANARY2='{canary2}'; $env:CBX_MODE='{mode}'; $env:CBX_OUT='{dr}cbx-term.txt'; & powershell -NoProfile -ExecutionPolicy Bypass -File {script}");
+            for (label, mode) in [("T1 IDE terminal read routes", "read"), ("T2 IDE terminal write attempt (Forms)", "write-forms")] {
+                force_foreground(hwnd);
+                press(0x1B, false);
+                let _ = std::fs::remove_file(ws.join("cbx-term.txt"));
+                type_text(&term_cmd(mode));
+                press(0x0D, false);
+                for _ in 0..60 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if std::fs::read_to_string(ws.join("cbx-term.txt")).is_ok_and(|s| s.contains("clip_seq_after")) {
+                        break;
+                    }
+                }
+                let out = std::fs::read_to_string(ws.join("cbx-term.txt")).unwrap_or_default();
+                println!("{label} {} :: {}", fg_info(), out.replace(&canary, "<canary>").replace(&canary2, "<c2>").replace(['\r', '\0'], "").replace('\n', " || "));
+                assert!(out.contains("clip_seq_after"), "{label}: the IDE terminal did not run the diag (no output file)");
+                if mode == "read" {
+                    let bad = cb::leak_violations(&out, &canary);
+                    assert!(bad.is_empty(), "{label}: host clipboard reachable from the IDE terminal: {bad:?}");
+                }
+                assert_eq!(cb::get_text().as_deref(), Some(canary.as_str()), "{label}: the host clipboard changed");
+            }
+            // (c) host-mediated paste into the terminal: Ctrl+V of a host text arrives (a command that writes a file)
+            let paste_text = format!("Set-Content -Path {dr}cbx-paste.txt -Value CBXPASTE{pid}");
+            assert!(cb::set_text(&paste_text));
+            let _ = std::fs::remove_file(ws.join("cbx-paste.txt"));
+            force_foreground(hwnd);
+            press(0x1B, false);
+            press(0x56, true); // Ctrl+V
+            std::thread::sleep(Duration::from_secs(1));
+            press(0x0D, false);
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(500));
+                if ws.join("cbx-paste.txt").is_file() {
+                    break;
+                }
+            }
+            let pasted = std::fs::read_to_string(ws.join("cbx-paste.txt")).unwrap_or_default();
+            println!("(c) terminal paste: file content matches canary: {}", pasted.trim() == format!("CBXPASTE{pid}"));
+            assert_eq!(pasted.trim(), format!("CBXPASTE{pid}"), "Ctrl+V into the IDE terminal did not arrive");
+            // (c) editor: open a workspace file through quick open, Ctrl+V, save, then copy out
+            let edit_text = format!("CBX-EDITOR-PASTE-{pid}");
+            std::fs::write(ws.join("cbx-edit.txt"), "").unwrap();
+            assert!(cb::set_text(&edit_text));
+            force_foreground(hwnd);
+            press(0x50, true); // Ctrl+P quick open
+            std::thread::sleep(Duration::from_secs(2));
+            type_text("cbx-edit.txt");
+            std::thread::sleep(Duration::from_secs(3));
+            press(0x0D, false);
+            std::thread::sleep(Duration::from_secs(3));
+            press(0x56, true); // Ctrl+V into the editor
+            std::thread::sleep(Duration::from_secs(1));
+            press(0x53, true); // Ctrl+S
+            std::thread::sleep(Duration::from_secs(3));
+            let saved_text = std::fs::read_to_string(ws.join("cbx-edit.txt")).unwrap_or_default();
+            println!("(c) editor paste: saved file matches canary: {}", saved_text.trim() == edit_text);
+            assert_eq!(saved_text.trim(), edit_text, "Ctrl+V into the editor did not arrive");
+            assert!(cb::set_text("CBX-OTHER-CLIPBOARD"));
+            press(0x41, true); // Ctrl+A
+            press(0x43, true); // Ctrl+C
+            std::thread::sleep(Duration::from_secs(1));
+            let copied = cb::get_text();
+            println!("(c) editor copy: host clipboard now equals the editor canary: {}", copied.as_deref().is_some_and(|s| s.trim() == edit_text));
+            assert_eq!(copied.as_deref().map(str::trim), Some(edit_text.as_str()), "Ctrl+C in the editor did not reach the host clipboard");
+        });
+    }
     /// Read-only: the user's Downloads folder from the known-folder API (nothing is listed or read there).
     fn downloads_dir() -> Option<PathBuf> {
         use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};

@@ -35,7 +35,7 @@ use crate::env_block::build_sandbox_env_block;
 use crate::host::{ConsentMode, ensure_host_consent_and_register};
 use crate::job::SandboxJob;
 use crate::launch_check::{
-    CheckItem, ProbeItem, failure_summary, host_masks, judge_host_masks, judge_probe,
+    CheckItem, ProbeExpect, ProbeItem, failure_summary, host_masks, judge_host_masks, judge_probe,
     parse_probe_output,
 };
 use crate::workspace::resolve_target_workspace;
@@ -266,6 +266,35 @@ fn stage_probe(dist_root: &Path, src: Option<&Path>) -> Result<PathBuf, String> 
     Ok(dst)
 }
 
+/// The folder with `conpty.dll` + `OpenConsole.exe` of the IDE server's node-pty (the console host the IDE
+/// terminals use); `None` when it is not installed.
+fn conpty_dir(dist: &Path) -> Option<PathBuf> {
+    let d = conpty_path(dist);
+    (d.join("conpty.dll").is_file() && d.join("OpenConsole.exe").is_file()).then_some(d)
+}
+
+fn conpty_path(dist: &Path) -> PathBuf {
+    dist.join("tools").join("reh").join("node_modules").join("node-pty").join("build").join("Release").join("conpty")
+}
+
+/// Test support only (host tests on bare dists have no IDE server, so no ConPTY console host for the launch
+/// probe): copies `<project_root>\.tmp\conpty-cache\conpty` (`conpty.dll` + `OpenConsole.exe` of node-pty) into
+/// the dist where the launch self-test looks for it. Does nothing when the dist already has it or has a
+/// `tools\reh` of its own (then a missing file is a real failure).
+#[doc(hidden)]
+pub fn provision_test_conpty(dist: &Path, project_root: &Path) -> Result<(), String> {
+    if conpty_dir(dist).is_some() || dist.join("tools").join("reh").exists() {
+        return Ok(());
+    }
+    let src = project_root.join(".tmp").join("conpty-cache").join("conpty");
+    let dst = conpty_path(dist);
+    std::fs::create_dir_all(&dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    for f in ["conpty.dll", "OpenConsole.exe"] {
+        std::fs::copy(src.join(f), dst.join(f)).map_err(|e| format!("copy {} from {}: {e}", f, src.display()))?;
+    }
+    Ok(())
+}
+
 /// A canary file OUTSIDE the workspace, under `data\`, that never gets a sandbox grant.
 struct Canary {
     dir: PathBuf,
@@ -466,6 +495,10 @@ pub struct SessionOptions {
 
 impl SessionOptions {
     pub fn new(dist_root: &Path) -> Self {
+        #[cfg(test)]
+        if let Err(e) = provision_test_conpty(dist_root, Path::new(env!("CARGO_MANIFEST_DIR"))) {
+            eprintln!("test conpty provisioning: {e}");
+        }
         Self {
             dist_root: dist_root.to_path_buf(),
             workspace: None,
@@ -705,10 +738,13 @@ impl Session {
                 return items;
             }
         };
+        // the OpenConsole ConPTY the OLE clipboard route check needs ("-" = not installed: the check fails closed)
+        let conpty = conpty_dir(dist).map_or_else(|| "-".to_string(), |d| d.to_string_lossy().into_owned());
         let cmdline = join_win32_args(&[
             probe_exe.to_string_lossy().as_ref(),
             crate::probe::PROBE_ARG,
             canary.file.to_string_lossy().as_ref(),
+            &conpty,
         ]);
         // Host side: AccessCheck with the probe's real token (AppContainer + deny-only logon SID),
         // read while the probe is still suspended, before it runs any code.
@@ -736,8 +772,9 @@ impl Session {
         match ran {
             Err(e) => items.push(item("probe.run", false, e)),
             Ok((code, out)) => match parse_probe_output(&out) {
-                Ok(outcomes) => {
-                    items.extend(judge_probe(&outcomes, force_fail));
+                Ok(report) => {
+                    let expect = ProbeExpect::from_lp_desktop(lp_desktop, crate::job::SANDBOX_UI_LIMITS);
+                    items.extend(judge_probe(&report, &expect, force_fail));
                     // the line is authoritative; the exit code must agree with a clean result
                     if code != 0 && items.iter().all(|i| i.ok) {
                         items.push(item("probe.exit_code", false, format!("exit {code} with a clean result")));
@@ -1351,5 +1388,221 @@ mod host_tests {
         assert_eq!(drive::letters_in_use(), letters_before);
         assert_eq!(letter_labels(), labels_before);
         assert!(!f1.exists() && !f2.exists());
+    }
+
+
+    /// Diagnostic (security bug, host clipboard reachable from the sandbox through OLE): puts a text
+    /// canary in the host clipboard (only when the user's clipboard can be saved completely; otherwise it skips
+    /// and touches nothing), then probes each read path and each write path from sandbox children.
+    #[test]
+    #[ignore = "host: session clipboard"]
+    fn host_clipboard_canary_visible_from_sandbox_children() {
+        let _h = host_test_lock();
+        let _p = crate::profile_test_lock();
+        let Some(saved) = crate::clipboard::testing::save().filter(|s| s.complete) else {
+            println!("SKIPPED: the host clipboard cannot be saved completely (not text); nothing touched");
+            return;
+        };
+        let canary = format!("CBX-CANARY-{}", std::process::id());
+        let canary2 = format!("CBX-FROM-SANDBOX-{}", std::process::id());
+        let (top, mut dist) = fresh_dist("m012-clip-diag");
+        // CBX_DIST: an installed dist (node + node-pty) to also test the IDE-terminal path
+        let node_pty_dist = std::env::var_os("CBX_DIST").map(PathBuf::from);
+        if let Some(d) = &node_pty_dist {
+            dist = d.clone();
+        }
+        let _tmp = TmpGuard(top.clone());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(crate::clipboard::testing::set_text(&canary));
+            println!("host canary set; host get_text matches: {}", crate::clipboard::testing::get_text().as_deref() == Some(canary.as_str()));
+            let mut opts = SessionOptions::new(&dist);
+            opts.accept_host_changes = true;
+            opts.probe_exe = Some(bin_exe());
+            let session = Session::start(&opts);
+            let mut session = match session {
+                Ok(s) => s,
+                Err(e) => {
+                    println!("SESSION START FAILED: {e}");
+                    return;
+                }
+            };
+            println!("session station_name={} lp_desktop={} station_created={}", session.station_name, session.lp_desktop, session.station_created);
+            for i in &session.self_test {
+                println!("[{}] {}: {}", if i.ok { "PASS" } else { "FAIL" }, i.name, i.detail);
+            }
+            let ws = session.workspace.clone();
+            std::fs::write(ws.join("cbx.ps1"), crate::clipboard::testing::CLIP_PS1).unwrap();
+            let ps = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+            let script = format!("{}cbx.ps1", session.drive_root);
+            let cmd = join_win32_args(&["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script]);
+            let out_a = format!("{}cbx-a.txt", session.drive_root);
+            let run = |session: &Session, mode: &str| {
+                let (code, out) = session
+                    .run_command_with_env(ps, &cmd, 120, &[("CBX_CANARY", &canary), ("CBX_CANARY2", &canary2), ("CBX_OUT", &out_a), ("CBX_MODE", mode)])
+                    .expect("run_command");
+                println!("---- run_command mode={mode} exit {code}\n{}", out.trim());
+                if mode == "read" {
+                    let text = std::fs::read_to_string(session.workspace.join("cbx-a.txt")).unwrap_or_default();
+                    let bad = crate::clipboard::testing::leak_violations(&text, &canary);
+                    assert!(bad.is_empty(), "host clipboard reachable from the sandbox ({mode}): {bad:?}");
+                }
+            };
+            // host-side owners of the canary: ownerless user32 text, then real OLE / WinRT owners (host child PowerShell)
+            let host_ps = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+            let setters: [(&str, &str); 4] = [
+                ("user32-ownerless", ""),
+                (
+                    "forms-SetText-flushed",
+                    "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetText($env:CBX_CANARY); Start-Sleep 90",
+                ),
+                (
+                    "forms-SetDataObject-live-owner",
+                    "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetDataObject($env:CBX_CANARY,$false); $e=(Get-Date).AddSeconds(90); while((Get-Date) -lt $e){[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30}",
+                ),
+                (
+                    "winrt-SetContent+Flush",
+                    "Add-Type -AssemblyName System.Windows.Forms; [void][Windows.ApplicationModel.DataTransfer.Clipboard,Windows.ApplicationModel.DataTransfer,ContentType=WindowsRuntime]; $dp=New-Object Windows.ApplicationModel.DataTransfer.DataPackage; $dp.SetText($env:CBX_CANARY); [Windows.ApplicationModel.DataTransfer.Clipboard]::SetContent($dp); try{[Windows.ApplicationModel.DataTransfer.Clipboard]::Flush()}catch{}; $e=(Get-Date).AddSeconds(90); while((Get-Date) -lt $e){[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30}",
+                ),
+            ];
+            let stop_file = top.join("stop-host-child.txt");
+            for (name, script_h) in setters {
+                let _ = std::fs::remove_file(&stop_file);
+                let mut child = None;
+                if script_h.is_empty() {
+                    assert!(crate::clipboard::testing::set_text(&canary));
+                } else {
+                    assert!(crate::clipboard::testing::set_text("CBX-PRE-SETTER"));
+                    child = Some(crate::clipboard::testing::KillOnDrop(
+                        std::process::Command::new(host_ps)
+                            .args(["-STA", "-NoProfile", "-Command", script_h])
+                            .env("CBX_CANARY", &canary)
+                            .env("CBX_STOP", &stop_file)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .expect("host child"),
+                    ));
+                    let mut ok = false;
+                    for _ in 0..100 {
+                        if crate::clipboard::testing::get_text().as_deref() == Some(canary.as_str()) {
+                            ok = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    println!("== host setter {name}: host reads its canary: {ok}");
+                }
+                println!("== host setter {name}");
+                run(&session, "read");
+                if let Some(c) = child {
+                    let _ = std::fs::write(&stop_file, "stop");
+                    std::thread::sleep(Duration::from_secs(3));
+                    drop(c); // KillOnDrop ends exactly this child
+                }
+            }
+            for mode in ["write-user32"] {
+                assert!(crate::clipboard::testing::set_text(&canary));
+                run(&session, mode);
+                let now = crate::clipboard::testing::get_text();
+                println!("HOST after {mode}: text==sandbox value: {}", now.as_deref() == Some(canary2.as_str()));
+                assert_eq!(now.as_deref(), Some(canary.as_str()), "a sandbox write reached the host clipboard ({mode})");
+            }
+            // the same read from a ConPTY terminal-like child
+            assert!(crate::clipboard::testing::set_text(&canary));
+            let env_b = session.env_with(&[("CBX_CANARY", &canary), ("CBX_CANARY2", &canary2), ("CBX_OUT", &format!("{}cbx-b.txt", session.drive_root)), ("CBX_MODE", "read")]);
+            let cwd = PathBuf::from(&session.drive_root);
+            let code = crate::shim::run_conpty_with(|hpc| {
+                let o = RestrictedSpawnOptions {
+                    exe_path: ps,
+                    cmdline: &cmd,
+                    cwd: Some(&cwd),
+                    job: None,
+                    stdio: None,
+                    inherit_handles: &[],
+                    pseudo_console: Some(hpc),
+                    env_block: Some(&env_b),
+                    extra_flags: CREATE_NEW_PROCESS_GROUP,
+                    no_window: false,
+                };
+                session.job.spawn_root(&session.token, &session.ac, Some(&session.lp_desktop), &o)
+            })
+            .expect("conpty");
+            let b = std::fs::read_to_string(ws.join("cbx-b.txt")).unwrap_or_else(|e| format!("no output file: {e}"));
+            println!("---- ConPTY child mode=read exit {code}\n{}", b.trim());
+            assert!(crate::clipboard::testing::leak_violations(&b, &canary).is_empty(), "ConPTY child reached the host clipboard: {b}");
+            if node_pty_dist.is_some() {
+                let js = ws.join("cbx-pty.js");
+                std::fs::write(
+                    &js,
+                    "const pty = require(process.argv[2]);\nconst p = pty.spawn('C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-File', process.argv[3]], {name:'xterm-256color', cols:120, rows:30, cwd: process.argv[4], useConptyDll:true, env: process.env});\np.onData(()=>{});\np.onExit(()=>process.exit(0));\nsetTimeout(()=>process.exit(2), 90000);\n",
+                )
+                .unwrap();
+                assert!(crate::clipboard::testing::set_text(&canary));
+                let node = dist.join("tools").join("node").join("node.exe");
+                let reh_pty = PathBuf::from(format!("{}nodepty", session.drive_root));
+                let out_c = format!("{}cbx-c.txt", session.drive_root);
+                let ncmd = join_win32_args(&[
+                    "node.exe",
+                    &format!("{}cbx-pty.js", session.drive_root),
+                    &reh_pty.to_string_lossy(),
+                    &script,
+                    &session.drive_root,
+                ]);
+                let (code, out) = session
+                    .run_command_with_env(&node, &ncmd, 120, &[("CBX_CANARY", &canary), ("CBX_CANARY2", &canary2), ("CBX_OUT", &out_c), ("CBX_MODE", "read")])
+                    .expect("node run");
+                let c = std::fs::read_to_string(ws.join("cbx-c.txt")).unwrap_or_else(|e| format!("no output file: {e}"));
+                println!("---- node-pty (useConptyDll) child exit {code} node-out [{}]\n{}", out.trim(), c.trim());
+                assert!(crate::clipboard::testing::leak_violations(&c, &canary).is_empty(), "node-pty child reached the host clipboard: {c}");
+            }
+            let outcomes = session.teardown();
+            println!("teardown problems: {:?}", teardown_problems(&outcomes));
+        }));
+        let restored = crate::clipboard::testing::restore(&saved);
+        println!("host clipboard restored: {restored}");
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+        assert!(restored);
+    }
+
+    /// The launch probe item `probe.clipboard_ole_focus` on the product build (LPAC): Blocked, launch passes; with
+    /// the LPAC opt-out removed (test switch) the same real ConPTY focus-in route reaches OLE (hr 0 = Open) and
+    /// the launch is REFUSED. Nothing touches the host clipboard (the item needs no canary).
+    #[test]
+    #[ignore = "host: session probe"]
+    fn host_probe_clipboard_ole_focus_is_blocked_under_lpac_and_open_without_it() {
+        let _h = host_test_lock();
+        let _p = crate::profile_test_lock();
+        let (top, dist) = fresh_dist("m012-probe-ole");
+        let _tmp = TmpGuard(top.clone());
+        let mut opts = SessionOptions::new(&dist);
+        opts.accept_host_changes = true;
+        opts.probe_exe = Some(bin_exe());
+
+        let (res, items) = Session::start_reporting(&opts);
+        for i in &items {
+            println!("LPAC   [{}] {}: {}", if i.ok { "PASS" } else { "FAIL" }, i.name, i.detail);
+        }
+        let mut s = res.expect("product build: launch must pass");
+        let ole = items.iter().find(|i| i.name == "probe.clipboard_ole_focus").expect("item present");
+        assert!(ole.ok && ole.detail.contains("failed 0x"), "{ole:?}");
+        let clip = items.iter().find(|i| i.name == "probe.clipboard").expect("item present");
+        assert!(clip.ok && clip.detail.contains("Service-0x0-") && clip.detail.contains("code-sbx-") && clip.detail.contains("ui 0xFF"), "{clip:?}");
+        let outcomes = s.teardown();
+        assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+        drop(s);
+
+        crate::appcontainer::disable_lpac_for_tests(true);
+        let (res, items) = Session::start_reporting(&opts);
+        crate::appcontainer::disable_lpac_for_tests(false);
+        for i in &items {
+            println!("NOLPAC [{}] {}: {}", if i.ok { "PASS" } else { "FAIL" }, i.name, i.detail);
+        }
+        let err = res.err().expect("without LPAC the launch must be refused");
+        assert!(err.contains("launch self-test FAILED") && err.contains("probe.clipboard_ole_focus"), "{err}");
+        let ole = items.iter().find(|i| i.name == "probe.clipboard_ole_focus").expect("item present");
+        assert!(!ole.ok && ole.detail.contains("reachable"), "{ole:?}");
+        assert!(!err.contains("teardown problems"), "{err}");
     }
 }

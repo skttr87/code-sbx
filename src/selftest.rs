@@ -478,13 +478,13 @@ fn credman_roundtrip_check() -> Result<String, String> {
     Ok("Reversible `code-sbx-selftest-cred` CredMan round-trip + delete OK (Tier-1 DPAPI skipped per S1/S2 NO-GO)".to_string())
 }
 
-/// Host-free: the job UI limits are exactly 0xFB (clipboard, atoms, handles, desktop, ...).
+/// Host-free: the job UI limits are exactly 0xFF (clipboard read and write, atoms, handles, desktop, ...).
 fn check_ui_limits_constant() -> Result<String, String> {
     let v = crate::job::SANDBOX_UI_LIMITS;
-    if v != 0xFB {
-        return Err(format!("SANDBOX_UI_LIMITS is 0x{v:X}, expected 0xFB"));
+    if v != 0xFF {
+        return Err(format!("SANDBOX_UI_LIMITS is 0x{v:X}, expected 0xFF"));
     }
-    Ok("job UI limits constant is 0xFB".to_string())
+    Ok("job UI limits constant is 0xFF".to_string())
 }
 
 /// Host-free: the raw hard-error mode written for every sandbox process is 0x8002.
@@ -552,7 +552,7 @@ fn check_letter_choice_order() -> Result<String, String> {
 /// The host-free items that change and create nothing (for `code-sbx report`), one line each.
 pub fn host_free_summary() -> Vec<String> {
     let items: [(&str, Result<String, String>); 4] = [
-        ("Job UI limits constant (0xFB)", check_ui_limits_constant()),
+        ("Job UI limits constant (0xFF)", check_ui_limits_constant()),
         ("Raw hard-error mode constant (0x8002)", check_error_mode_constant()),
         ("Sandbox environment has no C:\\Users path", check_env_has_no_users_path()),
         ("Drive letter choice order", check_letter_choice_order()),
@@ -630,7 +630,7 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
     push_res(&mut records, 3, "Mandatory Integrity Labels (Low/Medium)", check_5_integrity_labels(dist_root));
     push_res(&mut records, 4, ".venv relocation & space-in-path", check_11_space_path_and_relocate(dist_root));
     push_res(&mut records, 5, "3-Layer Boundary & Zero-AI-Trace Git guard", check_12_boundary_and_zero_ai_git(dist_root));
-    push_res(&mut records, 6, "Job UI limits constant (0xFB)", check_ui_limits_constant());
+    push_res(&mut records, 6, "Job UI limits constant (0xFF)", check_ui_limits_constant());
     push_res(&mut records, 7, "Raw hard-error mode constant (0x8002)", check_error_mode_constant());
     push_res(&mut records, 8, "Sandbox environment has no C:\\Users path", check_env_has_no_users_path());
     push_res(&mut records, 9, "Drive letter choice order", check_letter_choice_order());

@@ -12,8 +12,8 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 
 <!-- demo: short screen recording, added later -->
 
-- The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in an AppContainer with a restricted token, a job object with memory and process limits, and its own desktop.
-- Designed to keep your other files and drives, your local network and services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside.
+- The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
+- Designed to keep your other files and drives, your local network and services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
 - Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL. Near-native speed.
 
 ### Quick start
@@ -49,7 +49,7 @@ The [full list](#known-limits) and [SECURITY.md](SECURITY.md) have the details.
 
 code-sbx runs a VSCodium IDE server and everything started from it (terminals, extensions, AI agents such as Claude Code and Antigravity, Git, Python, build tools) inside a Windows sandbox. You see the IDE in code-sbx's own window on your desktop.
 
-The sandbox uses standard Windows features (AppContainer, a restricted token, a job object and a separate desktop). Your project appears inside as its own drive letter (normally `X:`). [SECURITY.md](SECURITY.md) explains what is isolated and what is not.
+The sandbox uses standard Windows features (a Less Privileged AppContainer (LPAC), a restricted token, a job object and a separate desktop). Your project appears inside as its own drive letter (normally `X:`). [SECURITY.md](SECURITY.md) explains what is isolated and what is not.
 
 code-sbx runs from the folder you unpack it into. It is not fully self-contained: it registers a per-user AppContainer profile in your registry and sets permissions on its own folder (`cleanup-host --profile` removes the profile).
 
@@ -120,7 +120,7 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 
 `--accept-host-changes` works with `open`, `shell`, `setup` and `self-test --isolation` and gives the one-time HKCU consent without a prompt.
 
-Every start runs crash recovery and a launch self-test first. The self-test checks from inside the sandbox that opening your window station and desktop, reading the clipboard, and reading a test file outside the sandbox all fail. If one of them works, code-sbx does not start.
+Every start runs crash recovery and a launch self-test first. The self-test checks from inside the sandbox that opening your window station and desktop, reading the clipboard (including the route through a terminal console that has received a focus report), and reading a test file outside the sandbox all fail. If one of them works, or the clipboard route check cannot run, code-sbx does not start.
 
 **After a crash** (power loss, a killed process): run `.\code-sbx.exe cleanup-host` once. The next normal start also repairs the leftovers it can find.
 
@@ -176,6 +176,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
+- Clipboard commands and programs inside the sandbox do not work: `Get-Clipboard`, `Set-Clipboard` and programs that read or write the clipboard (for example .NET `Clipboard` calls) fail there. Pasting into the IDE with Ctrl+V and copying out of the IDE work, because the code-sbx window handles them on your side (tested for the editor and the terminal).
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
 - There is no support for company proxies for the agents yet; they need a direct internet connection.
 - There is no isolation between projects: every project in `workspace\` is readable and writable by any program or agent inside, and `X:\` is the whole workspace. Keep anything an agent must not touch outside `workspace\`.

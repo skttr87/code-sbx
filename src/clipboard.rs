@@ -451,6 +451,131 @@ pub mod testing {
     const CF_ENHMETAFILE: u32 = 14;
     const CF_DIBV5: u32 = 17;
 
+    pub const CLIP_PS1: &str = r#"
+$ErrorActionPreference = 'Continue'
+$canary = $env:CBX_CANARY
+$c2 = $env:CBX_CANARY2
+$mode = $env:CBX_MODE
+$o = New-Object System.Collections.ArrayList
+function A($s) { [void]$o.Add($s) }
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes; using System.Text;
+public static class W {
+ [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+ [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint t);
+ [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int i, StringBuilder b, int n, out int need);
+ [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr h);
+ [DllImport("user32.dll")] public static extern IntPtr GetClipboardData(uint f);
+ [DllImport("user32.dll")] public static extern IntPtr SetClipboardData(uint f, IntPtr h);
+ [DllImport("user32.dll")] public static extern bool EmptyClipboard();
+ [DllImport("user32.dll")] public static extern bool CloseClipboard();
+ [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+ [DllImport("user32.dll")] public static extern uint EnumClipboardFormats(uint f);
+ [DllImport("kernel32.dll")] public static extern IntPtr GlobalLock(IntPtr h);
+ [DllImport("kernel32.dll")] public static extern bool GlobalUnlock(IntPtr h);
+ [DllImport("kernel32.dll")] public static extern IntPtr GlobalAlloc(uint f, UIntPtr n);
+ [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr p, IntPtr j, out bool r);
+ [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+ [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr j, int c, out uint info, int n, out int ret);
+ public static string Job() { bool b; IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out b); uint f = 0; int r; bool ok = QueryInformationJobObject(IntPtr.Zero, 4, out f, 4, out r); return "inJob=" + b + " uiLimits=0x" + f.ToString("X") + (ok ? "" : " (query failed err=" + Marshal.GetLastWin32Error() + ")"); }
+ [DllImport("ole32.dll")] static extern int OleInitialize(IntPtr p);
+ [DllImport("ole32.dll")] static extern int OleGetClipboard(out IDataObject o);
+ [DllImport("ole32.dll")] static extern void ReleaseStgMedium(ref STGMEDIUM m);
+ public static string Name(IntPtr h) { var b = new StringBuilder(256); int n; return GetUserObjectInformationW(h, 2, b, 512, out n) ? b.ToString() : "ERR" + Marshal.GetLastWin32Error(); }
+ public static string Probe(string canary) {
+  if (!OpenClipboard(IntPtr.Zero)) return "OpenClipboard FAILED err=" + Marshal.GetLastWin32Error();
+  IntPtr h = GetClipboardData(13);
+  string r = "OpenClipboard ok; CF_UNICODETEXT handle " + (h == IntPtr.Zero ? "NULL" : "non-null");
+  if (h != IntPtr.Zero) { IntPtr p = GlobalLock(h); if (p != IntPtr.Zero) { string s = Marshal.PtrToStringUni(p); GlobalUnlock(h); r += "; canary match " + (s == canary ? "YES" : "no"); } }
+  string fl = ""; uint f = 0; while ((f = EnumClipboardFormats(f)) != 0) fl += f + ",";
+  CloseClipboard();
+  return r + "; formats=" + fl;
+ }
+ public static string OleText(string canary) {
+  OleInitialize(IntPtr.Zero);
+  IDataObject d; int hr = OleGetClipboard(out d);
+  if (hr != 0) return "OleGetClipboard hr=0x" + hr.ToString("X8");
+  FORMATETC fe = new FORMATETC(); fe.cfFormat = 13; fe.ptd = IntPtr.Zero; fe.dwAspect = DVASPECT.DVASPECT_CONTENT; fe.lindex = -1; fe.tymed = TYMED.TYMED_HGLOBAL;
+  int q = d.QueryGetData(ref fe);
+  string r = "OleGetClipboard ok; QueryGetData(CF_UNICODETEXT)=0x" + q.ToString("X8");
+  if (q == 0) { STGMEDIUM m; d.GetData(ref fe, out m); IntPtr p = GlobalLock(m.unionmember); string s = Marshal.PtrToStringUni(p); GlobalUnlock(m.unionmember); ReleaseStgMedium(ref m); r += "; canary match " + (s == canary ? "YES" : "no"); }
+  return r;
+ }
+ public static string SetUser32(string text) {
+  if (!OpenClipboard(IntPtr.Zero)) return "OpenClipboard FAILED err=" + Marshal.GetLastWin32Error();
+  EmptyClipboard();
+  byte[] b = Encoding.Unicode.GetBytes(text + "\0");
+  IntPtr h = GlobalAlloc(2, (UIntPtr)b.Length); IntPtr p = GlobalLock(h); Marshal.Copy(b, 0, p, b.Length); GlobalUnlock(h);
+  IntPtr r = SetClipboardData(13, h); int e = Marshal.GetLastWin32Error();
+  CloseClipboard();
+  return "SetClipboardData " + (r == IntPtr.Zero ? "FAILED err=" + e : "ok");
+ }
+}
+'@
+Add-Type -AssemblyName System.Windows.Forms
+A ('mode=' + $mode + ' apartment=' + [Threading.Thread]::CurrentThread.GetApartmentState())
+A ('station=' + [W]::Name([W]::GetProcessWindowStation()))
+A ('desktop=' + [W]::Name([W]::GetThreadDesktop([W]::GetCurrentThreadId())))
+A ('clip_seq=' + [W]::GetClipboardSequenceNumber())
+A ('job: ' + [W]::Job() + ' pid=' + $PID)
+if ($mode -eq 'read') {
+  A ('(a) user32 GetClipboardData: ' + [W]::Probe($canary))
+  try { A ('(b1) OleGetClipboard+GetData: ' + [W]::OleText($canary)) } catch { A ('(b1) error: ' + $_.Exception.Message) }
+  try { A ('(b2) Forms GetText match=' + ([System.Windows.Forms.Clipboard]::GetText() -eq $canary)) } catch { A ('(b2) error: ' + $_.Exception.Message) }
+  try { A ('(b3) Get-Clipboard -Raw match=' + ((([string](Get-Clipboard -Raw -ErrorAction Stop)).Trim()) -eq $canary)) } catch { A ('(b3) error: ' + $_.Exception.Message) }
+  try {
+    [void][Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    $content = [Windows.ApplicationModel.DataTransfer.Clipboard]::GetContent()
+    $t = $asTask.MakeGenericMethod([string]).Invoke($null, @($content.GetTextAsync()))
+    [void]$t.Wait(8000)
+    A ('(c) WinRT Clipboard.GetContent().GetTextAsync match=' + ($t.Result -eq $canary))
+  } catch { A ('(c) error: ' + $_.Exception.Message) }
+  $m = [Diagnostics.Process]::GetCurrentProcess().Modules | ForEach-Object { $_.ModuleName } | Where-Object { $_ -match '(?i)clip|datatransfer|cdp|twin|applicationmodel|cbd|rpcrt|combase|ole32' }
+  A ('modules: ' + ($m -join ','))
+} elseif ($mode -eq 'write-forms') {
+  try { [System.Windows.Forms.Clipboard]::SetText($c2); A 'Forms SetText ok' } catch { A ('Forms SetText error: ' + $_.Exception.Message) }
+} elseif ($mode -eq 'write-setclip') {
+  try { Set-Clipboard -Value $c2 -ErrorAction Stop; A 'Set-Clipboard ok' } catch { A ('Set-Clipboard error: ' + $_.Exception.Message) }
+} elseif ($mode -eq 'write-ole') {
+  try { [System.Windows.Forms.Clipboard]::SetDataObject($c2, $true); A 'Forms SetDataObject(copy) ok' } catch { A ('SetDataObject error: ' + $_.Exception.Message) }
+} elseif ($mode -eq 'write-user32') {
+  A ('user32 ' + [W]::SetUser32($c2))
+}
+A ('clip_seq_after=' + [W]::GetClipboardSequenceNumber())
+$o | Out-File -LiteralPath $env:CBX_OUT -Encoding ascii
+$o
+"#;
+
+    /// Ends exactly the child it holds (kill + wait on that handle) when dropped, also on a failed assertion.
+    pub struct KillOnDrop(pub std::process::Child);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// What a read diag output (`CLIP_PS1`, mode read) shows when the host clipboard is reachable; empty = closed.
+    pub fn leak_violations(out: &str, canary: &str) -> Vec<String> {
+        let mut v = Vec::new();
+        if !out.contains("(a)") || !out.contains("(b1)") {
+            v.push("the diag did not reach its read checks".to_string());
+        }
+        if out.contains(canary) {
+            v.push("the canary text is in the output".to_string());
+        }
+        for bad in ["canary match YES", "match=True", "OleGetClipboard ok"] {
+            if out.contains(bad) {
+                v.push(format!("`{bad}`"));
+            }
+        }
+        v
+    }
+
     pub struct Saved {
         pub formats: Vec<(u32, Vec<u8>)>,
         /// false: a format could not be saved, restoring would lose it (the test must not touch the clipboard)
@@ -550,6 +675,18 @@ pub mod testing {
             CloseClipboard();
             ok
         }
+    }
+
+    /// Empties the clipboard.
+    pub fn clear() -> bool {
+        if !open() {
+            return false;
+        }
+        unsafe {
+            EmptyClipboard();
+            CloseClipboard();
+        }
+        true
     }
 
     /// The CF_UNICODETEXT content (for comparing with a known test string only).
