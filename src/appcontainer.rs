@@ -280,6 +280,35 @@ pub fn disable_lpac_for_tests(off: bool) {
     LPAC_DISABLED_FOR_TESTS.store(off, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Host tests only (S38): spawn without the `internetClient` capability.
+#[cfg(test)]
+static NO_INTERNET_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Host tests only (S38): `true` drops `internetClient` from every spawn.
+#[cfg(test)]
+pub fn no_internet_for_tests(off: bool) {
+    NO_INTERNET_FOR_TESTS.store(off, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Host tests only (S39): extra capabilities appended to every spawn. `wk:InternetClientServer`,
+/// `wk:PrivateNetworkClientServer` (well-known SIDs), `sid:S-1-15-3-...` or a plain capability name.
+#[cfg(test)]
+static EXTRA_CAPS_FOR_TESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn extra_caps_for_tests(v: &[&str]) {
+    *EXTRA_CAPS_FOR_TESTS.lock().unwrap() = v.iter().map(|s| (*s).to_string()).collect();
+}
+
+/// Host tests only (S39): SDDL applied as the process AND thread security descriptor of every spawn.
+#[cfg(test)]
+static PROCESS_SDDL_FOR_TESTS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub fn process_sddl_for_tests(s: Option<&str>) {
+    *PROCESS_SDDL_FOR_TESTS.lock().unwrap() = s.map(str::to_string);
+}
+
 /// Capability SID of a named capability via `DeriveCapabilitySidsFromName`; every allocation of the
 /// call is freed (group SIDs, extra capability SIDs, both arrays), the returned SID is `LocalFree`d on drop.
 fn derive_capability_sid(name: &str) -> Result<OwnedSid, String> {
@@ -325,9 +354,27 @@ fn derive_capability_sid(name: &str) -> Result<OwnedSid, String> {
 /// The capability SIDs of the sandbox token (`internetClient` first), owned so they outlive the spawn call.
 fn sandbox_capability_sids() -> Result<Vec<OwnedSid>, String> {
     let mut v = Vec::with_capacity(SANDBOX_CAPABILITY_COUNT);
-    v.push(OwnedSid::well_known(WinCapabilityInternetClientSid)?);
+    #[cfg(test)]
+    let internet = !NO_INTERNET_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(test))]
+    let internet = true;
+    if internet {
+        v.push(OwnedSid::well_known(WinCapabilityInternetClientSid)?);
+    }
     for n in LPAC_CAPABILITY_NAMES {
         v.push(derive_capability_sid(n)?);
+    }
+    #[cfg(test)]
+    for x in EXTRA_CAPS_FOR_TESTS.lock().unwrap().iter() {
+        v.push(if x == "wk:InternetClientServer" {
+            OwnedSid::well_known(windows_sys::Win32::Security::WinCapabilityInternetClientServerSid)?
+        } else if x == "wk:PrivateNetworkClientServer" {
+            OwnedSid::well_known(windows_sys::Win32::Security::WinCapabilityPrivateNetworkClientServerSid)?
+        } else if let Some(s) = x.strip_prefix("sid:") {
+            sid_from_string(s)?
+        } else {
+            derive_capability_sid(x)?
+        });
     }
     Ok(v)
 }
@@ -457,13 +504,36 @@ pub fn spawn_restricted_in_appcontainer(
         .map_or(null(), |b| b.as_ptr().cast::<std::ffi::c_void>());
 
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    #[cfg(test)]
+    let test_sa: Option<windows_sys::Win32::Security::SECURITY_ATTRIBUTES> = {
+        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+        let sddl = PROCESS_SDDL_FOR_TESTS.lock().unwrap().clone();
+        sddl.map(|s| {
+            let w = to_wide(&s);
+            let mut sd: *mut std::ffi::c_void = null_mut();
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(w.as_ptr(), 1, &raw mut sd, null_mut())
+            };
+            assert!(ok != 0, "test SDDL `{s}`: {}", last_win32_error());
+            // the descriptor is leaked on purpose (test only)
+            windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+                nLength: size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd,
+                bInheritHandle: 0,
+            }
+        })
+    };
+    #[cfg(test)]
+    let sa_ptr = test_sa.as_ref().map_or(null(), |s| std::ptr::from_ref(s));
+    #[cfg(not(test))]
+    let sa_ptr = null();
     let ok = unsafe {
         CreateProcessAsUserW(
             token.as_raw(),
             exe_wide.as_ptr(),
             cmd_wide.as_mut_ptr(),
-            null(),
-            null(),
+            sa_ptr,
+            sa_ptr,
             b_inherit,
             flags,
             env_ptr,
@@ -588,5 +658,245 @@ mod restricted_spawn_tests {
         let tok = tok.expect("OpenProcessToken on suspended child");
         drop(tok);
         assert_eq!(verdict, Some(Ok(true)));
+    }
+
+    /// S38 measurement, no network assertions: runs `spikes\s38\prober` (std only) under the product token (LPAC +
+    /// 14 capabilities), a non-LPAC AppContainer with internetClient, and LPAC without internetClient. Needs
+    /// S38_GW and S38_UNASSIGNED. No session, no desktop, no job (the prober is a console exe that writes a file).
+    /// The AC SID gets modify rights on one folder under `.tmp` only (removed again).
+    #[test]
+    #[ignore = "host: S38 network measurement"]
+    fn host_s38_lan_probe_variants() {
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, ResumeThread, WaitForSingleObject};
+        let _g = crate::profile_test_lock();
+        let (ac, _) = ensure_appcontainer_profile().expect("profile");
+        let sid = ac.to_string_sid().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let exe_src = root.join("spikes").join("s38").join("prober").join("target").join("release").join("s38-prober.exe");
+        let run = root.join(".tmp").join("s38-run");
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::create_dir_all(&run).unwrap();
+        let exe = run.join("s38-prober.exe");
+        std::fs::copy(&exe_src, &exe).unwrap();
+        let ic = |args: &[&str]| {
+            let o = std::process::Command::new(r"C:\Windows\System32\icacls.exe").args(args).output().unwrap();
+            assert!(o.status.success(), "icacls {args:?}: {}", String::from_utf8_lossy(&o.stdout));
+        };
+        let dir = run.to_string_lossy().to_string();
+        ic(&[&dir, "/grant", &format!("*{sid}:(OI)(CI)M")]);
+        // LPAC tokens: the "ALL RESTRICTED APPLICATION PACKAGES" group is not needed because the AC SID itself is granted
+        let gw = std::env::var("S38_GW").expect("S38_GW");
+        let un = std::env::var("S38_UNASSIGNED").expect("S38_UNASSIGNED");
+        for (label, no_lpac, no_inet) in [("A-LPAC+inet(product)", false, false), ("B-AC+inet(no LPAC)", true, false), ("C-LPAC-noinet", false, true), ("E-AC-noinet(no LPAC)", true, true)] {
+            disable_lpac_for_tests(no_lpac);
+            no_internet_for_tests(no_inet);
+            let token = create_restricted_token(&ac).expect("restricted token");
+            let out = run.join(format!("out-{}.txt", &label[..1]));
+            let cmdline = format!("\"{}\" {} {} {} \"{}\" {}", exe.display(), label.replace(' ', "_"), gw, un, out.display(), std::env::var("S38_EXTRA").unwrap_or_default().replace(',', " "));
+            let opts = RestrictedSpawnOptions {
+                exe_path: &exe,
+                cmdline: &cmdline,
+                cwd: Some(&run),
+                job: None,
+                stdio: None,
+                inherit_handles: &[],
+                pseudo_console: None,
+                env_block: None,
+                extra_flags: 0,
+                no_window: true,
+            };
+            let spawned = spawn_restricted_in_appcontainer(&token, &ac, None, &opts);
+            disable_lpac_for_tests(false);
+            no_internet_for_tests(false);
+            let child = match spawned {
+                Ok(c) => c,
+                Err(e) => {
+                    println!("---- {label} SPAWN FAILED: {e}");
+                    continue;
+                }
+            };
+            unsafe { ResumeThread(child.thread.as_raw()) };
+            let waited = unsafe { WaitForSingleObject(child.process.as_raw(), 40_000) };
+            let mut code = 0u32;
+            unsafe { GetExitCodeProcess(child.process.as_raw(), &raw mut code) };
+            if waited != 0 {
+                unsafe { TerminateProcess(child.process.as_raw(), 9) };
+            }
+            println!("---- {label} wait={waited} exit={code:#x}\n{}", std::fs::read_to_string(&out).unwrap_or_else(|e| format!("(no output: {e})")).trim());
+        }
+        ic(&[&dir, "/remove", &format!("*{sid}")]);
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    /// S39 measurement, no assertions: same-sandbox loopback WITHOUT internetClient (matrix per capability variant),
+    /// then the OpenProcess/OpenThread matrix against a non-LPAC AppContainer process (default and hardened
+    /// process/thread security descriptors). Needs S39_GW (LAN gateway). Uses `spikes\s39\prober` (std only).
+    #[test]
+    #[ignore = "host: S39 loopback and OpenProcess measurement"]
+    fn host_s39_loopback_matrix() {
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetThreadId, ResumeThread, WaitForSingleObject};
+        let _g = crate::profile_test_lock();
+        let (ac, _) = ensure_appcontainer_profile().expect("profile");
+        let sid = ac.to_string_sid().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let exe_src = root.join("spikes").join("s39").join("prober").join("target").join("release").join("s39-prober.exe");
+        let run = root.join(".tmp").join("s39-run");
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::create_dir_all(&run).unwrap();
+        let exe = run.join("s39-prober.exe");
+        std::fs::copy(&exe_src, &exe).unwrap();
+        let ic = |args: &[&str]| {
+            let o = std::process::Command::new(r"C:\Windows\System32\icacls.exe").args(args).output().unwrap();
+            assert!(o.status.success(), "icacls {args:?}: {}", String::from_utf8_lossy(&o.stdout));
+        };
+        let dir = run.to_string_lossy().to_string();
+        ic(&[&dir, "/grant", &format!("*{sid}:(OI)(CI)M")]);
+        let gw = std::env::var("S39_GW").expect("S39_GW");
+        // user SID string (only the SID is used, never printed)
+        let who = std::process::Command::new(r"C:\Windows\System32\whoami.exe").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let who = String::from_utf8_lossy(&who.stdout).to_string();
+        let user_sid = who.trim().rsplit(',').next().unwrap().trim_matches('"').to_string();
+        assert!(user_sid.starts_with("S-1-5-21-"), "user sid parse");
+
+        let spawn = |no_lpac: bool, no_inet: bool, extra: &[&str], sddl: Option<&str>, args: &str| -> SpawnedProcess {
+            disable_lpac_for_tests(no_lpac);
+            no_internet_for_tests(no_inet);
+            extra_caps_for_tests(extra);
+            process_sddl_for_tests(sddl);
+            let token = create_restricted_token(&ac).expect("restricted token");
+            let cmdline = format!("\"{}\" {}", exe.display(), args);
+            let opts = RestrictedSpawnOptions {
+                exe_path: &exe,
+                cmdline: &cmdline,
+                cwd: Some(&run),
+                job: None,
+                stdio: None,
+                inherit_handles: &[],
+                pseudo_console: None,
+                env_block: None,
+                extra_flags: 0,
+                no_window: true,
+            };
+            let r = spawn_restricted_in_appcontainer(&token, &ac, None, &opts);
+            disable_lpac_for_tests(false);
+            no_internet_for_tests(false);
+            extra_caps_for_tests(&[]);
+            process_sddl_for_tests(None);
+            let c = r.expect("spawn");
+            unsafe { ResumeThread(c.thread.as_raw()) };
+            c
+        };
+        let wait_exit = |c: &SpawnedProcess, ms: u32| -> u32 {
+            let w = unsafe { WaitForSingleObject(c.process.as_raw(), ms) };
+            let mut code = 0u32;
+            unsafe { GetExitCodeProcess(c.process.as_raw(), &raw mut code) };
+            if w != 0 {
+                unsafe { TerminateProcess(c.process.as_raw(), 9) };
+                return 0xDEAD;
+            }
+            code
+        };
+        let wait_file = |p: &Path, ms: u64| -> String {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                if let Ok(s) = std::fs::read_to_string(p) {
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            "(no file)".to_string()
+        };
+        let port_of = |s: &str, k: &str| -> u16 {
+            s.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+        };
+
+        // (label, no_lpac, extra caps); every variant has no internetClient
+        let variants: Vec<(&str, bool, Vec<&str>)> = vec![
+            ("1 LPAC base, no inet", false, vec![]),
+            ("2 LPAC+privateNetworkClientServer", false, vec!["wk:PrivateNetworkClientServer"]),
+            ("3 LPAC+internetClientServer", false, vec!["wk:InternetClientServer"]),
+            ("4a LPAC+lpacPackageManagerOperation", false, vec!["lpacPackageManagerOperation"]),
+            ("4b LPAC+lpacPayments", false, vec!["lpacPayments"]),
+            ("4c LPAC+lpacIme", false, vec!["lpacIme"]),
+            ("4d LPAC+lpacDeviceAccess", false, vec!["lpacDeviceAccess"]),
+            ("4e LPAC+enterpriseAuthentication", false, vec!["enterpriseAuthentication"]),
+            ("5 non-LPAC AC, no inet", true, vec![]),
+        ];
+        // S39_ONLY="1,2,3,5": variant label prefixes to run (default all); S39_EXTRA="ip:port,..." extra TCP probes;
+        // S39_SKIP_OPEN=1 skips the OpenProcess part
+        let only: Vec<String> = std::env::var("S39_ONLY").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default();
+        let extra_targets = std::env::var("S39_EXTRA").unwrap_or_default().replace(',', " ");
+        for (i, (label, no_lpac, extra)) in variants.iter().enumerate() {
+            if !only.is_empty() && !only.iter().any(|o| label.split(' ').next() == Some(o.as_str())) {
+                continue;
+            }
+            let host_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            host_l.set_nonblocking(true).unwrap();
+            let host_port = host_l.local_addr().unwrap().port();
+            let (out_l, ports) = (run.join(format!("l{i}.txt")), run.join(format!("p{i}.txt")));
+            let listener = spawn(
+                *no_lpac,
+                true,
+                extra,
+                None,
+                &format!("listen \"{}\" \"{}\" 8 {gw} {host_port} {extra_targets}", out_l.display(), ports.display()),
+            );
+            let pf = wait_file(&ports, 8_000);
+            let (p4, p6) = (port_of(&pf, "v4"), port_of(&pf, "v6"));
+            println!("---- VARIANT {label}  (listener ports v4={p4} v6={p6}; 0 = bind failed)");
+            if p4 != 0 || p6 != 0 {
+                let o2 = run.join(format!("c2-{i}.txt"));
+                let c2 = spawn(*no_lpac, true, extra, None, &format!("connect \"{}\" {p4} {p6}", o2.display()));
+                wait_exit(&c2, 15_000);
+                println!("(b) second process, same variant:\n{}", wait_file(&o2, 1000).trim());
+                if i != 0 {
+                    let o1 = run.join(format!("c1-{i}.txt"));
+                    let c1 = spawn(false, true, &[], None, &format!("connect \"{}\" {p4} {p6}", o1.display()));
+                    wait_exit(&c1, 15_000);
+                    println!("(c) LPAC product caps minus internetClient (variant 1):\n{}", wait_file(&o1, 1000).trim());
+                }
+                let mut h = String::new();
+                for (n, p) in [("v4", p4), ("v6", p6)] {
+                    if p == 0 {
+                        continue;
+                    }
+                    let addr: std::net::SocketAddr = if n == "v4" { ([127, 0, 0, 1], p).into() } else { (std::net::Ipv6Addr::LOCALHOST, p).into() };
+                    let r = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(3000));
+                    h.push_str(&format!("e host -> listener {n}: {}\n", r.map_or_else(|e| format!("ERR {}", e.raw_os_error().unwrap_or(-1)), |_| "CONNECTED".to_string())));
+                }
+                println!("{}", h.trim());
+            }
+            let code = wait_exit(&listener, 120_000);
+            println!("listener exit={code:#x}\n{}", wait_file(&out_l, 500).trim());
+            let mut host_acc = 0;
+            while host_l.accept().is_ok() {
+                host_acc += 1;
+            }
+            println!("e connections that reached the host loopback listener from the sandbox listener: {host_acc}");
+        }
+
+        // OpenProcess / OpenThread against a non-LPAC AppContainer process, from an LPAC attacker and a non-LPAC attacker
+        let ac_s = &sid;
+        let sds: Vec<(&str, Option<String>)> = vec![
+            ("default (no descriptor passed)", None),
+            ("explicit deny AC SID: D:(D;;GA;;;AC)(A;;GA;;;user)(A;;GA;;;SY)", Some(format!("D:(D;;GA;;;{ac_s})(A;;GA;;;{user_sid})(A;;GA;;;SY)"))),
+            ("no AC ACE: D:(A;;GA;;;user)(A;;GA;;;SY)", Some(format!("D:(A;;GA;;;{user_sid})(A;;GA;;;SY)"))),
+        ];
+        for (j, (sl, sddl)) in sds.iter().enumerate() {
+            if std::env::var("S39_SKIP_OPEN").is_ok() {
+                break;
+            }
+            let target = spawn(true, true, &[], sddl.as_deref(), "sleep 40");
+            let (pid, tid) = (target.pid, unsafe { GetThreadId(target.thread.as_raw()) });
+            for (k, (al, a_no_lpac)) in [("LPAC attacker", false), ("non-LPAC attacker", true)].into_iter().enumerate() {
+                let o = run.join(format!("op-{j}-{k}.txt"));
+                let att = spawn(a_no_lpac, true, &[], None, &format!("openproc \"{}\" {pid} {tid}", o.display()));
+                wait_exit(&att, 15_000);
+                println!("---- OPEN target=non-LPAC AC, descriptor: {sl}; {al}\n{}", wait_file(&o, 1000).trim());
+            }
+            unsafe { TerminateProcess(target.process.as_raw(), 1) };
+        }
+        ic(&[&dir, "/remove", &format!("*{sid}")]);
+        let _ = std::fs::remove_dir_all(&run);
     }
 }

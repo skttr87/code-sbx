@@ -13,7 +13,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 <!-- demo: short screen recording, added later -->
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
-- Designed to keep your other files and drives, your local network and services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
+- Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
 - Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL. Near-native speed.
 
 ### Quick start
@@ -31,7 +31,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 ### Known limits (read first)
 
 - It shares the Windows kernel with your PC. It is not a virtual machine.
-- Internet access is open for programs inside (a filter is planned).
+- Internet access is open for programs inside, and that includes your local network (router, NAS, printers, other PCs). A filter is planned. Tip: on a network set to Private, Windows blocks the PC's own local subnet (including the router) for programs inside. Other private address ranges (for example a VPN or company network) stay reachable (measured).
 - Your Windows account name and computer name are visible inside.
 - Files written in the sandbox are untrusted outside it.
 - There is no isolation between projects in `workspace\`.
@@ -175,6 +175,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
+- Programs inside can reach your local network. On a network set to Public, Windows treats it as internet; on Private, Windows blocks the PC's own subnet (including the router), but other private ranges stay reachable (measured). Blocking it fully needs administrator rights, which code-sbx does not use. Services on the PC itself (loopback) stay blocked.
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
 - Clipboard commands and programs inside the sandbox do not work: `Get-Clipboard`, `Set-Clipboard` and programs that read or write the clipboard (for example .NET `Clipboard` calls) fail there. Pasting into the IDE with Ctrl+V and copying out of the IDE work, because the code-sbx window handles them on your side (tested for the editor and the terminal).
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
