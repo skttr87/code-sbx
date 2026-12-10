@@ -207,6 +207,9 @@ fn main() {
         Some(code_sbx::probe::PROBE_OLE_ARG) => std::process::exit(code_sbx::probe::run_ole_child()),
         // hidden: in-sandbox loopback relay started by the host tunnel (not in --help)
         Some(code_sbx::relay::RELAY_ARG) => std::process::exit(code_sbx::relay::run(&args[2..])),
+        // hidden: in-sandbox network proxy and its launch check (M012 Step 1A, not in --help)
+        Some(code_sbx::netproxy::NETPROXY_ARG) => std::process::exit(code_sbx::netproxy::run(&args[2..])),
+        Some(code_sbx::netcheck::NETCHECK_ARG) => std::process::exit(code_sbx::netcheck::run(&args[2..])),
         // hidden: stdio MCP server `sbx-shell` for Antigravity's agent, started by agy inside the sandbox
         Some(code_sbx::mcp_shell::MCP_SHELL_ARG) => {
             std::process::exit(code_sbx::mcp_shell::run(&args[2..]))

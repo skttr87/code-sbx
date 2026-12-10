@@ -31,6 +31,13 @@ pub mod logs;
 pub mod mcp_seed;
 pub mod mcp_shell;
 pub mod minijson;
+pub mod netbroker;
+pub mod netcheck;
+pub mod netguard;
+pub mod netmode;
+#[cfg(test)]
+mod net_tests;
+pub mod netproxy;
 pub mod netutil;
 pub mod offender;
 pub mod open;
@@ -227,11 +234,18 @@ pub fn join_win32_args(args: &[&str]) -> String {
 }
 
 /// F11: the hidden subcommands that legitimately run inside the sandbox from a staged copy (the probe copy
-/// `tools\code-sbx-probe.exe`): the isolation probe and its OLE clipboard child, the loopback relay and the `sbx-shell` MCP server.
+/// `tools\code-sbx-probe.exe`): the isolation probe and its OLE clipboard child, the loopback relay, the `sbx-shell` MCP
+/// server, and (M012 Step 1A) the network proxy and its launch check.
 /// The link helpers (`tools\link\code-sbx-open.exe`, `rundll32.exe`) dispatch by file name before any
 /// subcommand is looked at. There are no other in-sandbox subcommands.
-pub const IN_SANDBOX_SUBCOMMANDS: [&str; 4] =
-    [probe::PROBE_ARG, probe::PROBE_OLE_ARG, relay::RELAY_ARG, mcp_shell::MCP_SHELL_ARG];
+pub const IN_SANDBOX_SUBCOMMANDS: [&str; 6] = [
+    probe::PROBE_ARG,
+    probe::PROBE_OLE_ARG,
+    relay::RELAY_ARG,
+    mcp_shell::MCP_SHELL_ARG,
+    netproxy::NETPROXY_ARG,
+    netcheck::NETCHECK_ARG,
+];
 
 /// Whether `exe` is a staged copy: its file name is not `code-sbx.exe`, it sits in a `tools`, `tools\link` or
 /// `tools\cmdshim` folder, and the folder above `tools` is a dist that also holds the root `code-sbx.exe`. So a user who
@@ -343,7 +357,7 @@ mod tests {
             // a user's code-sbx.exe in C:\tools\ runs everything
             assert_eq!(staged_copy_refusal(&lone.join("tools").join("code-sbx.exe"), arg), None);
         }
-        assert_eq!(IN_SANDBOX_SUBCOMMANDS, ["__probe", "__probe-ole", "__relay", "__mcp-shell"]);
+        assert_eq!(IN_SANDBOX_SUBCOMMANDS, ["__probe", "__probe-ole", "__relay", "__mcp-shell", "__netproxy", "__netcheck"]);
         let _ = std::fs::remove_dir_all(&top);
     }
 

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, TRUE};
+use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, TRUE};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, SYNCHRONIZE};
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
@@ -22,7 +22,7 @@ use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CreateMutexW, GetExitCodeProcess, OpenMutexW, OpenProcessToken,
+    CREATE_NEW_PROCESS_GROUP, CreateMutexW, GetCurrentProcess, GetExitCodeProcess, OpenMutexW, OpenProcessToken,
     TerminateProcess, WaitForSingleObject,
 };
 
@@ -420,6 +420,84 @@ fn run_captured(
     Ok((code, String::from_utf8_lossy(&data).into_owned()))
 }
 
+// ------------------------------------------------------------------ network layer (M012 Step 1A)
+
+fn duplicate_handle(h: &OwnedHandle) -> Result<OwnedHandle, String> {
+    let mut out: HANDLE = null_mut();
+    // SAFETY: duplicating a valid handle of this process into this process
+    let me = unsafe { GetCurrentProcess() };
+    if unsafe { DuplicateHandle(me, h.as_raw(), me, &raw mut out, 0, 0, DUPLICATE_SAME_ACCESS) } == 0 {
+        return Err(format!("DuplicateHandle failed: {}", last_win32_error()));
+    }
+    OwnedHandle::from_raw(out).ok_or_else(|| "DuplicateHandle returned null".to_string())
+}
+
+/// Start the broker and the in-sandbox proxy for this session. The proxy is a root process of the session job with
+/// the session token; its restarts (watchdog) use a duplicate of the token handle and a rebuilt AppContainer SID.
+#[allow(clippy::too_many_arguments)]
+fn start_network(
+    mode: crate::netmode::NetMode,
+    reason: String,
+    job: &Arc<SandboxJob>,
+    token: &OwnedHandle,
+    ac: &OwnedSid,
+    lp_desktop: &str,
+    env: &[u16],
+    drive_root: &str,
+    proxy_exe: &Path,
+) -> Result<crate::netguard::NetGuard, String> {
+    let ac_sid = ac.to_string_sid()?;
+    let user_sid = crate::acl::current_user_sid()?.to_string_sid()?;
+    let tok = duplicate_handle(token)?;
+    let (j, desk, env, cwd, sid) = (job.clone(), lp_desktop.to_string(), env.to_vec(), PathBuf::from(drive_root), ac_sid.clone());
+    let user_sid_for_shield = user_sid.clone();
+    let spawn: crate::netguard::Spawner = Arc::new(move |exe, cmd| {
+        let ac = crate::appcontainer::sid_from_string(&sid)?;
+        // the proxy is shielded from the sandbox: same-AppContainer processes must not be able to kill it and
+        // take over its port during a restart
+        let _shield = crate::appcontainer::shield_spawns_from_sandbox(&user_sid_for_shield);
+        spawn_background_in(&j, &tok, &ac, &desk, &env, exe, cmd, &cwd)
+    });
+    crate::netguard::NetGuard::start(crate::netguard::NetStart {
+        mode,
+        reason,
+        job: job.clone(),
+        ac_sid,
+        user_sid,
+        proxy_exe: proxy_exe.to_path_buf(),
+        spawn,
+        observer: None,
+        resolver: None,
+        local: None,
+    })
+}
+
+/// The in-sandbox half of the launch check (`netcheck.rs`): proxy reachable, a private CONNECT answered 403 without
+/// the broker opening an outbound socket, and (Proxy mode) a direct connect to a public literal refused with 10013.
+#[allow(clippy::too_many_arguments)]
+fn net_self_check(
+    job: &SandboxJob,
+    token: &OwnedHandle,
+    ac: &OwnedSid,
+    lp_desktop: &str,
+    env: &[u16],
+    exe: &Path,
+    cwd: &Path,
+    net: &crate::netguard::NetHandle,
+) -> Vec<CheckItem> {
+    use crate::netbroker::Stats;
+    let mode = if net.mode() == crate::netmode::NetMode::Proxy { "proxy" } else { "product" };
+    let cmdline = join_win32_args(&[exe.to_string_lossy().as_ref(), crate::netcheck::NETCHECK_ARG, &net.port().to_string(), mode]);
+    let stats = net.stats();
+    let before = Stats::get(&stats.outbound_attempts);
+    let ran = run_captured(job, token, ac, lp_desktop, exe, &cmdline, cwd, env, PROBE_TIMEOUT_SECS * 2, |_| Ok(()));
+    let after = Stats::get(&stats.outbound_attempts);
+    match ran {
+        Err(e) => vec![CheckItem { name: "net.check".into(), ok: false, detail: e }],
+        Ok((code, out)) => crate::netcheck::judge(crate::netcheck::parse_output(&out).as_ref(), net.mode(), (before, after), code),
+    }
+}
+
 // ------------------------------------------------------------------ background process
 
 const BG_OUTPUT_KEEP: usize = 64 * 1024;
@@ -542,6 +620,8 @@ pub struct Session {
     pub environment_facts: bool,
     /// The job limits from `[limits]` of `sandbox.toml`, set on the job before the first process.
     pub limits: crate::job::JobLimits,
+    /// The network layer (broker + in-sandbox proxy); `None` only in host tests that switch it off.
+    pub net: Option<crate::netguard::NetHandle>,
     /// Declared last: released after every undo step and handle above is gone.
     _lock: Option<SessionLock>,
 }
@@ -632,6 +712,16 @@ impl Session {
             heal_project_inheritance(&workspace, &ws_root)?;
         }
         let token = create_restricted_token(&ac)?;
+        // M012 Step 1A: the token's network capability follows the network category (netmode). Set before the
+        // first sandbox process; the undo step puts the process-wide default (product token) back.
+        let net_plan = crate::netmode::plan();
+        if let Some((mode, _)) = &net_plan {
+            crate::netmode::set_current(*mode);
+            undo.push("network token mode", || {
+                crate::netmode::set_current(crate::netmode::NetMode::Product);
+                Ok("network token mode back to the product default".to_string())
+            });
+        }
         let mut env_block = build_sandbox_env_block(dist, &cfg)?;
         // git must not look above the workspace root (it cannot stat the folders there)
         if let Some(ceiling) = crate::env_block::git_ceiling_for(&workspace) {
@@ -676,8 +766,29 @@ impl Session {
         let limits = cfg.limits.resolve(crate::job::physical_memory());
         job.set_limits(&limits)?;
 
+        // 5b. M012 Step 1A: network broker + in-sandbox proxy (both token modes) and the session proxy variables.
+        // Pushed after the job step, so teardown stops the proxy watchdog before the job is terminated.
+        let mut net: Option<crate::netguard::NetHandle> = None;
+        if let Some((mode, reason)) = net_plan {
+            match start_network(mode, reason, &job, &token, &ac, &lp_desktop, &env_block, &drive_root, &probe_exe) {
+                Ok(mut guard) => {
+                    let h = guard.handle();
+                    let vars = h.env_vars();
+                    let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                    env_block = crate::env_block::with_extra_vars(&env_block, &pairs);
+                    undo.push("network broker and proxy", move || guard.stop());
+                    net = Some(h);
+                }
+                Err(e) => {
+                    let items = vec![CheckItem { name: "net.broker_start".into(), ok: false, detail: e }];
+                    items_out.clone_from(&items);
+                    return Err(format!("launch self-test FAILED: {}", failure_summary(&items)));
+                }
+            }
+        }
+
         // 6. launch self-test, fail closed
-        let items = Self::launch_self_test(
+        let mut items = Self::launch_self_test(
             &job,
             &token,
             &ac,
@@ -688,6 +799,9 @@ impl Session {
             Path::new(&drive_root),
             opts.forced(),
         );
+        if let Some(h) = net.as_ref().filter(|_| items.iter().all(|i| i.ok)) {
+            items.extend(net_self_check(&job, &token, &ac, &lp_desktop, &env_block, &probe_exe, Path::new(&drive_root), h));
+        }
         items_out.clone_from(&items);
         if items.iter().any(|i| !i.ok) {
             return Err(format!("launch self-test FAILED: {}", failure_summary(&items)));
@@ -710,6 +824,7 @@ impl Session {
             end_repeat_offenders,
             environment_facts,
             limits,
+            net,
             _lock: None,
         })
     }
@@ -847,64 +962,82 @@ impl Session {
         extra_env: &[(&str, &str)],
     ) -> Result<BackgroundProcess, String> {
         let env = self.env_with(extra_env);
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: null_mut(),
-            bInheritHandle: TRUE,
-        };
-        let (mut or, mut ow, mut ir, mut iw): (HANDLE, HANDLE, HANDLE, HANDLE) =
-            (null_mut(), null_mut(), null_mut(), null_mut());
-        if unsafe { CreatePipe(&raw mut or, &raw mut ow, &sa, 0) } == 0
-            || unsafe { CreatePipe(&raw mut ir, &raw mut iw, &sa, 0) } == 0
-        {
-            return Err(format!("CreatePipe failed: {}", last_win32_error()));
-        }
-        let pipe_end =
-            |h| OwnedHandle::from_raw(h).ok_or_else(|| "CreatePipe returned null".to_string());
-        let (out_r, out_w, in_r, in_w) = (pipe_end(or)?, pipe_end(ow)?, pipe_end(ir)?, pipe_end(iw)?);
-        drop(in_w);
-        let opts = RestrictedSpawnOptions {
-            exe_path: exe,
-            cmdline,
-            cwd: Some(cwd),
-            job: None,
-            stdio: Some((in_r.as_raw(), out_w.as_raw(), out_w.as_raw())),
-            inherit_handles: &[in_r.as_raw(), out_w.as_raw()],
-            pseudo_console: None,
-            env_block: Some(&env),
-            extra_flags: 0,
-            no_window: true,
-        };
-        let child = self.job.spawn_root(&self.token, &self.ac, Some(&self.lp_desktop), &opts)?;
-        drop(out_w);
-        drop(in_r);
-        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let sink = Arc::clone(&output);
-        // Detached on purpose: it ends when the last writer of the pipe is gone (job teardown).
-        std::thread::Builder::new()
-            .name("sandbox-bg-output".into())
-            .spawn(move || {
-                let mut buf = [0u8; 4096];
-                loop {
-                    let mut n = 0u32;
-                    let ok = unsafe {
-                        ReadFile(out_r.as_raw(), buf.as_mut_ptr(), buf.len() as u32, &raw mut n, null_mut())
-                    };
-                    if ok == 0 || n == 0 {
-                        break;
-                    }
-                    let mut g = sink.lock().unwrap_or_else(|e| e.into_inner());
-                    g.extend_from_slice(&buf[..n as usize]);
-                    if g.len() > BG_OUTPUT_KEEP {
-                        let cut = g.len() - BG_OUTPUT_KEEP;
-                        g.drain(..cut);
-                    }
-                }
-            })
-            .map_err(|e| format!("output thread spawn failed: {e}"))?;
-        Ok(BackgroundProcess { process: child.process, pid: child.pid, output })
+        spawn_background_in(&self.job, &self.token, &self.ac, &self.lp_desktop, &env, exe, cmdline, cwd)
     }
 
+}
+
+/// [`Session::spawn_background`] for a caller that holds the parts (the network watchdog restarts the proxy from
+/// its own thread, after `Session::build` has returned).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_background_in(
+    job: &SandboxJob,
+    token: &OwnedHandle,
+    ac: &OwnedSid,
+    lp_desktop: &str,
+    env: &[u16],
+    exe: &Path,
+    cmdline: &str,
+    cwd: &Path,
+) -> Result<BackgroundProcess, String> {
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: TRUE,
+    };
+    let (mut or, mut ow, mut ir, mut iw): (HANDLE, HANDLE, HANDLE, HANDLE) =
+        (null_mut(), null_mut(), null_mut(), null_mut());
+    if unsafe { CreatePipe(&raw mut or, &raw mut ow, &sa, 0) } == 0
+        || unsafe { CreatePipe(&raw mut ir, &raw mut iw, &sa, 0) } == 0
+    {
+        return Err(format!("CreatePipe failed: {}", last_win32_error()));
+    }
+    let pipe_end = |h| OwnedHandle::from_raw(h).ok_or_else(|| "CreatePipe returned null".to_string());
+    let (out_r, out_w, in_r, in_w) = (pipe_end(or)?, pipe_end(ow)?, pipe_end(ir)?, pipe_end(iw)?);
+    drop(in_w);
+    let opts = RestrictedSpawnOptions {
+        exe_path: exe,
+        cmdline,
+        cwd: Some(cwd),
+        job: None,
+        stdio: Some((in_r.as_raw(), out_w.as_raw(), out_w.as_raw())),
+        inherit_handles: &[in_r.as_raw(), out_w.as_raw()],
+        pseudo_console: None,
+        env_block: Some(env),
+        extra_flags: 0,
+        no_window: true,
+    };
+    let child = job.spawn_root(token, ac, Some(lp_desktop), &opts)?;
+    drop(out_w);
+    drop(in_r);
+    let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = Arc::clone(&output);
+    // Detached on purpose: it ends when the last writer of the pipe is gone (job teardown).
+    std::thread::Builder::new()
+        .name("sandbox-bg-output".into())
+        .spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                let mut n = 0u32;
+                let ok = unsafe {
+                    ReadFile(out_r.as_raw(), buf.as_mut_ptr(), buf.len() as u32, &raw mut n, null_mut())
+                };
+                if ok == 0 || n == 0 {
+                    break;
+                }
+                let mut g = sink.lock().unwrap_or_else(|e| e.into_inner());
+                g.extend_from_slice(&buf[..n as usize]);
+                if g.len() > BG_OUTPUT_KEEP {
+                    let cut = g.len() - BG_OUTPUT_KEEP;
+                    g.drain(..cut);
+                }
+            }
+        })
+        .map_err(|e| format!("output thread spawn failed: {e}"))?;
+    Ok(BackgroundProcess { process: child.process, pid: child.pid, output })
+}
+
+impl Session {
     /// Host test helper: start a process of the session job with separate stdin, stdout and
     /// stderr pipes (the caller speaks a protocol over them). Env = the session env block.
     #[cfg(test)]
@@ -957,10 +1090,16 @@ impl Session {
         install_ctrl_handler(self.job.handle());
         let ps = crate::system_powershell();
         let cwd = PathBuf::from(&self.drive_root);
+        // M012 Step 1A: PowerShell 5.1 ignores the proxy variables; the prelude gives it the session proxy
+        let cmdline = if self.net.is_some() {
+            format!("powershell.exe -NoLogo -NoExit -Command \"{}\"", crate::netcheck::PS_PROXY_PRELUDE)
+        } else {
+            "powershell.exe -NoLogo".to_string()
+        };
         crate::shim::run_conpty_with(|hpc| {
             let opts = RestrictedSpawnOptions {
                 exe_path: &ps,
-                cmdline: "powershell.exe -NoLogo",
+                cmdline: &cmdline,
                 cwd: Some(&cwd),
                 job: None,
                 stdio: None,

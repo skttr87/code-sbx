@@ -339,7 +339,8 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 /// failed native command). The user's line N is line N+1 of the script.
 pub fn powershell_script(command: &str) -> String {
     format!(
-        "$ProgressPreference='SilentlyContinue';try{{[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false;$OutputEncoding=[Console]::OutputEncoding}}catch{{}};& {{\n{command}\n{PS_TRAILER}\n}}\nexit $global:SbxExit"
+        "{}$ProgressPreference='SilentlyContinue';try{{[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false;$OutputEncoding=[Console]::OutputEncoding}}catch{{}};& {{\n{command}\n{PS_TRAILER}\n}}\nexit $global:SbxExit",
+        crate::netcheck::PS_PROXY_PRELUDE
     )
 }
 

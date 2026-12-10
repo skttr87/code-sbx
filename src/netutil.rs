@@ -532,11 +532,20 @@ impl Pipe {
 
     /// Open an existing pipe as an overlapped client; a busy or not-yet-created pipe is retried for 5 s.
     pub fn open(path: &str) -> Result<Self, String> {
+        Self::open_access(path, None)
+    }
+
+    /// Like [`Pipe::open`] with an exact desired-access mask (the network proxy opens the broker pipe with the
+    /// narrow mask its DACL grants the sandbox).
+    pub fn open_access(path: &str, access: Option<u32>) -> Result<Self, String> {
         let t0 = Instant::now();
         loop {
             // SQOS identification: the pipe server (a sandbox process) can never impersonate the host
             let mut o = OpenOptions::new();
             o.read(true).write(true).custom_flags(FILE_FLAG_OVERLAPPED);
+            if let Some(m) = access {
+                o.access_mode(m);
+            }
             o.security_qos_flags(windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION);
             match o.open(path) {
                 // SAFETY: the handle comes from into_raw_handle (owned, overlapped)

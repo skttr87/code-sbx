@@ -203,6 +203,55 @@ pub fn delete_appcontainer_profile() -> Result<bool, String> {
     }
 }
 
+thread_local! {
+    static SHIELD_USER_SID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Process and thread descriptor of a shielded spawn: only the host user and SYSTEM, no ACE for the AppContainer
+/// (S39: sandbox processes then cannot open, terminate or inject into it; the host keeps the creation handle).
+pub(crate) fn shield_sddl(user_sid: &str) -> String {
+    format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)")
+}
+
+/// While the guard lives, every sandbox spawn made by THIS thread gets the descriptor of [`shield_sddl`]. Used only
+/// for the network proxy, so a hostile process in the same AppContainer cannot kill it and take over its port.
+pub(crate) struct ShieldGuard;
+
+pub(crate) fn shield_spawns_from_sandbox(user_sid: &str) -> ShieldGuard {
+    SHIELD_USER_SID.with(|s| *s.borrow_mut() = Some(user_sid.to_string()));
+    ShieldGuard
+}
+
+impl Drop for ShieldGuard {
+    fn drop(&mut self) {
+        SHIELD_USER_SID.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+/// A security descriptor made from SDDL, freed with `LocalFree`.
+struct SdLocal(*mut std::ffi::c_void);
+
+impl SdLocal {
+    fn from_sddl(s: &str) -> Result<SdLocal, String> {
+        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+        let w = to_wide(s);
+        let mut sd: *mut std::ffi::c_void = null_mut();
+        // SAFETY: valid NUL-terminated wide string; `sd` receives a LocalAlloc block owned by the returned value
+        let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(w.as_ptr(), 1, &raw mut sd, null_mut()) };
+        if ok == 0 {
+            return Err(format!("process SDDL `{s}`: {}", last_win32_error()));
+        }
+        Ok(SdLocal(sd))
+    }
+}
+
+impl Drop for SdLocal {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW
+        unsafe { windows_sys::Win32::Foundation::LocalFree(self.0) };
+    }
+}
+
 pub struct SpawnedProcess {
     pub process: OwnedHandle,
     pub thread: OwnedHandle,
@@ -267,6 +316,9 @@ pub const SANDBOX_CAPABILITY_COUNT: usize = 1 + LPAC_CAPABILITY_NAMES.len();
 
 /// The one line logged per session for the token mode.
 pub fn token_mode_line() -> String {
+    if crate::netmode::current() == crate::netmode::NetMode::Proxy {
+        return format!("sandbox token: LPAC, {SANDBOX_CAPABILITY_COUNT} capabilities (privateNetworkClientServer, no internetClient)");
+    }
     format!("sandbox token: LPAC, {SANDBOX_CAPABILITY_COUNT} capabilities")
 }
 
@@ -364,12 +416,18 @@ fn derive_capability_sid(name: &str) -> Result<OwnedSid, String> {
 /// The capability SIDs of the sandbox token (`internetClient` first), owned so they outlive the spawn call.
 fn sandbox_capability_sids() -> Result<Vec<OwnedSid>, String> {
     let mut v = Vec::with_capacity(SANDBOX_CAPABILITY_COUNT);
+    // M012 Step 1A: the network mode of the session picks the network capability (see `netmode`): Product =
+    // internetClient; Proxy = privateNetworkClientServer only (loopback works, no direct way out on Public)
+    let proxy_mode = crate::netmode::current() == crate::netmode::NetMode::Proxy;
     #[cfg(test)]
-    let internet = !NO_INTERNET_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
+    let internet = !proxy_mode && !NO_INTERNET_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
     #[cfg(not(test))]
-    let internet = true;
+    let internet = !proxy_mode;
     if internet {
         v.push(OwnedSid::well_known(WinCapabilityInternetClientSid)?);
+    }
+    if proxy_mode {
+        v.push(OwnedSid::well_known(windows_sys::Win32::Security::WinCapabilityPrivateNetworkClientServerSid)?);
     }
     for n in LPAC_CAPABILITY_NAMES {
         v.push(derive_capability_sid(n)?);
@@ -526,29 +584,21 @@ pub fn spawn_restricted_in_appcontainer(
         .map_or(null(), |b| b.as_ptr().cast::<std::ffi::c_void>());
 
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // process AND thread security descriptor: the shield of the proxy spawn (see `shield_spawns_from_sandbox`), or
+    // in test builds the S39 test override
+    let shield_sddl: Option<String> = SHIELD_USER_SID.with(|s| s.borrow().as_ref().map(|u| shield_sddl(u)));
     #[cfg(test)]
-    let test_sa: Option<windows_sys::Win32::Security::SECURITY_ATTRIBUTES> = {
-        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-        let sddl = PROCESS_SDDL_FOR_TESTS.lock().unwrap().clone();
-        sddl.map(|s| {
-            let w = to_wide(&s);
-            let mut sd: *mut std::ffi::c_void = null_mut();
-            let ok = unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(w.as_ptr(), 1, &raw mut sd, null_mut())
-            };
-            assert!(ok != 0, "test SDDL `{s}`: {}", last_win32_error());
-            // the descriptor is leaked on purpose (test only)
-            windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
-                nLength: size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd,
-                bInheritHandle: 0,
-            }
-        })
+    let shield_sddl = shield_sddl.or_else(|| PROCESS_SDDL_FOR_TESTS.lock().unwrap().clone());
+    let sd_holder: Option<SdLocal> = match shield_sddl {
+        Some(s) => Some(SdLocal::from_sddl(&s)?),
+        None => None,
     };
-    #[cfg(test)]
-    let sa_ptr = test_sa.as_ref().map_or(null(), |s| std::ptr::from_ref(s));
-    #[cfg(not(test))]
-    let sa_ptr = null();
+    let sd_sa = sd_holder.as_ref().map(|h| windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+        nLength: size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: h.0,
+        bInheritHandle: 0,
+    });
+    let sa_ptr = sd_sa.as_ref().map_or(null(), |s| std::ptr::from_ref(s));
     let ok = unsafe {
         CreateProcessAsUserW(
             token.as_raw(),
