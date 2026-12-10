@@ -603,5 +603,21 @@ fn host_net_ps_default_proxy() {
         assert!(out.contains("IWR=200"), "{out}");
         assert!(out.contains("PROXY=http://127.0.0.1:") && out.contains("LOCAL=http://127.0.0.1:8080/"), "{out}");
     }
+    // 4. the seeded IDE-terminal profile (M012 Step 1C): `-NoLogo -NoExit -Command <seed::ps_terminal_command()>`, with the
+    //    server's own shell-integration script named by CODESBX_PS_INTEGRATION. `; ...; exit` ends the script here.
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp").join("m009-accept").join("tools").join("reh").join("out")
+        .join("vs").join("workbench").join("contrib").join("terminal").join("common").join("scripts").join("shellIntegration.ps1");
+    std::fs::copy(&script, r.dist.join("workspace").join("si.ps1")).expect("copy the reh shellIntegration.ps1 (needs .tmp\\m009-accept)");
+    let si = format!("{}si.ps1", r.drive());
+    // (PowerShell 5.1's PSReadLine 2.0 has no -Chord: the script catches that, only the caught records stay in $Error)
+    let probe2 = "'SI=' + [bool]($Global:__VSCodeState.OriginalPrompt); $e = @($Error | Where-Object { $_.ToString() -notmatch \"parameter name 'Chord'\" }); 'ERRORS=' + $e.Count; $e | ForEach-Object { 'ERR: ' + $_.ToString() }; \
+        $p = ((prompt) -replace [char]27,'<ESC>' -replace [char]7,'<BEL>'); 'PROMPT=' + $p.Substring(0,[Math]::Min(40,$p.Length)); \
+        'PROXY=' + [System.Net.WebRequest]::DefaultWebProxy.GetProxy('https://example.com'); \
+        try { 'IWR=' + (Invoke-WebRequest https://example.com -UseBasicParsing -TimeoutSec 30).StatusCode } catch { 'IWR-FAIL ' + $_.Exception.Message }";
+    let cmd = format!("{}; {probe2}; exit", crate::seed::ps_terminal_command());
+    let (c, o3) = r.run(Path::new(PS), &["-NoLogo", "-NoExit", "-Command", &cmd], 90, &[(crate::seed::PS_INTEGRATION_ENV, &si)]);
+    println!("[PS] seeded IDE-terminal command line (exit {c}):\n{o3}");
+    assert!(o3.contains("IWR=200") && o3.contains("PROXY=http://127.0.0.1:"), "{o3}");
+    assert!(o3.contains("SI=True") && o3.contains("ERRORS=0") && o3.contains("<ESC>]633;"), "{o3}");
     r.finish();
 }

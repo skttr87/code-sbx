@@ -148,7 +148,14 @@ impl IdeServer {
         let host_pipe = host_pipe_path(session_id, &session.ac_sid_string()?, &pipe_name);
         let cmdline = server_cmdline(&paths, &pipe_name);
         let mut me = Self { proc: None, host_pipe, token, token_file: paths.token_file.clone() };
-        let mut env: Vec<(&str, &str)> = vec![("NODE_OPTIONS", NODE_OPTIONS)];
+        // the seeded PowerShell terminal profile dot-sources the server's own shell-integration script from here
+        let ps_integration = paths
+            .main_js
+            .parent()
+            .map(|out| out.join("vs").join("workbench").join("contrib").join("terminal").join("common").join("scripts").join("shellIntegration.ps1"))
+            .unwrap_or_default();
+        let ps_integration = ps_integration.to_string_lossy().into_owned();
+        let mut env: Vec<(&str, &str)> = vec![("NODE_OPTIONS", NODE_OPTIONS), (crate::seed::PS_INTEGRATION_ENV, &ps_integration)];
         env.extend_from_slice(extra_env);
         let proc = session.spawn_background(&paths.node, &cmdline, Path::new(&session.drive_root), &env)?;
         me.proc = Some(Arc::new(proc));

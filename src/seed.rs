@@ -39,7 +39,7 @@ pub fn merge_ide_settings(existing: &str, drive_root: &str) -> Result<String, St
     let off = format_json_string("off");
     let none = format_json_string("none");
     let nothing = format_json_string("nothing");
-    upsert_top_level(
+    let merged = upsert_top_level(
         existing,
         &[
             ("terminal.integrated.windowsUseConptyDll", "true"),
@@ -51,6 +51,47 @@ pub fn merge_ide_settings(existing: &str, drive_root: &str) -> Result<String, St
             ("telemetry.telemetryLevel", &off),
             ("files.dialog.defaultPath", &root),
         ],
+    )?;
+    // M012 Step 1C: a PowerShell terminal profile that applies the session proxy. Seeded only while the user
+    // has neither a profile list nor a default profile of their own (their choice stays).
+    let has = |k| crate::jsonc::extract_field_slice(&merged, k).is_some();
+    if has(PROFILES_KEY) || has(DEFAULT_PROFILE_KEY) {
+        return Ok(merged);
+    }
+    upsert_top_level(
+        &merged,
+        &[(PROFILES_KEY, &ps_terminal_profiles_json()), (DEFAULT_PROFILE_KEY, &format_json_string(PS_PROFILE_NAME))],
+    )
+}
+
+const PROFILES_KEY: &str = "terminal.integrated.profiles.windows";
+const DEFAULT_PROFILE_KEY: &str = "terminal.integrated.defaultProfile.windows";
+const PS_PROFILE_NAME: &str = "PowerShell (code-sbx)";
+/// Session environment variable that holds the full path of the IDE server's own PowerShell shell-integration
+/// script (set when the server starts, see `ide_server`).
+pub const PS_INTEGRATION_ENV: &str = "CODESBX_PS_INTEGRATION";
+
+/// Windows PowerShell 5.1 has no per-user profile in the sandbox, so the IDE terminal gets the default proxy
+/// (`netcheck::PS_PROXY_PRELUDE`, a no-op without HTTP_PROXY) from the command line. VS Code injects its shell
+/// integration only for a PowerShell started without custom arguments, so the same command line loads the
+/// server's own script. The script text is run with Invoke-Expression, not dot-sourced: the sandbox has no
+/// per-user policy, so Windows PowerShell's default execution policy (Restricted) refuses script files and
+/// the policy is left alone. Without the injected nonce the terminal marks command lines as untrusted; prompt and
+/// command marks still work.
+pub fn ps_terminal_command() -> String {
+    format!(
+        "{}try{{if($env:{PS_INTEGRATION_ENV}){{Invoke-Expression ([IO.File]::ReadAllText($env:{PS_INTEGRATION_ENV}))}}}}catch{{}}",
+        crate::netcheck::PS_PROXY_PRELUDE
+    )
+}
+
+/// `{"PowerShell (code-sbx)": {path, args, icon}}` (the value of [`PROFILES_KEY`]).
+fn ps_terminal_profiles_json() -> String {
+    format!(
+        "{{\n    {}: {{\n      \"path\": {},\n      \"args\": [\"-NoLogo\", \"-NoExit\", \"-Command\", {}],\n      \"icon\": \"terminal-powershell\"\n    }}\n  }}",
+        format_json_string(PS_PROFILE_NAME),
+        format_json_string(&crate::system_powershell().to_string_lossy()),
+        format_json_string(&ps_terminal_command()),
     )
 }
 
@@ -433,6 +474,25 @@ mod tests {
         assert!(!m.contains("terminal.integrated.env.windows"));
         // idempotent
         assert_eq!(merge_ide_settings(&m, "X:\\").unwrap(), m);
+    }
+
+    #[test]
+    fn the_powershell_terminal_profile_is_seeded_once_and_never_replaces_the_users_choice() {
+        let m = merge_ide_settings("", "X:\\").unwrap();
+        assert!(m.contains("\"terminal.integrated.defaultProfile.windows\": \"PowerShell (code-sbx)\""), "{m}");
+        let slice = crate::jsonc::extract_field_slice(&m, "terminal.integrated.profiles.windows").expect("profiles");
+        assert!(crate::minijson::Json::parse(slice).is_ok(), "{slice}");
+        assert!(slice.contains("\"-NoExit\", \"-Command\""), "{slice}");
+        assert!(slice.contains("WebProxy") && slice.contains("ReadAllText($env:CODESBX_PS_INTEGRATION)"), "{slice}");
+        assert!(slice.contains("powershell.exe"), "{slice}");
+        // idempotent: a second merge leaves the file as it is
+        assert_eq!(merge_ide_settings(&m, "X:\\").unwrap(), m);
+        // a user profile list or default profile: nothing is added
+        for mine in ["\"terminal.integrated.defaultProfile.windows\": \"Command Prompt\"", "\"terminal.integrated.profiles.windows\": {}"] {
+            let m = merge_ide_settings(&format!("{{\n  {mine}\n}}\n"), "X:\\").unwrap();
+            assert!(m.contains(mine), "{m}");
+            assert!(!m.contains("PowerShell (code-sbx)"), "{m}");
+        }
     }
 
     #[test]

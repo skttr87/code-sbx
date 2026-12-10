@@ -31,7 +31,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 ### Known limits (read first)
 
 - It shares the Windows kernel with your PC. It is not a virtual machine.
-- Internet access is open for programs inside, and that includes your local network (router, NAS, printers, other PCs). A filter is planned. A Private Windows network blocks part of this, with side effects (see Known limits below).
+- On Public networks (the Windows default) programs inside reach the internet only through code-sbx's proxy, which refuses local network addresses. On Private or company (Domain) networks they have direct internet access, and some private ranges stay reachable (see [Network](#network)).
 - Your Windows account name and computer name are visible inside.
 - Files written in the sandbox are untrusted outside it.
 - There is no isolation between projects in `workspace\`.
@@ -58,7 +58,7 @@ code-sbx runs from the folder you unpack it into. It is not fully self-contained
 - Windows 10 or 11 x64: designed for both; tested so far only on Windows 11 IoT Enterprise LTSC 2024 (24H2, build 26100).
 - Designed to need no administrator rights; tested so far with an administrator-capable account. A standard-user test is pending.
 - The Microsoft Edge WebView2 Runtime (included in Windows 11; on Windows 10 install it from Microsoft if code-sbx says it is missing).
-- Internet: setup follows the Windows proxy setting for its downloads. The agents and tools inside need a direct internet connection; company proxies are not supported for them yet.
+- Internet: setup follows the Windows proxy setting for its downloads. Company proxies are not supported for the agents and tools inside; see [Network](#network).
 - code-sbx.exe is not code-signed yet, so Windows SmartScreen may warn on the first run.
 
 ## Where to install
@@ -126,6 +126,30 @@ Every start runs crash recovery and a launch self-test first. The self-test chec
 
 **Agent sign-ins** use the paste-code flow: the sign-in page opens in your normal browser (code-sbx asks first), and you paste the code back into the IDE.
 
+## Network
+
+How it works:
+
+- On Public networks (the Windows default) the sandbox has no direct network access. Traffic goes through code-sbx's proxy on your PC, which refuses local network addresses (your LAN, private ranges reached through a VPN, and the PC itself).
+- The session sets `HTTPS_PROXY` and `HTTP_PROXY`. Tools that honour them work: curl, git, pip, npm, Node, Python, Claude Code, Antigravity and extension installs. PowerShell in the IDE terminal gets the proxy through its own terminal profile, "PowerShell (code-sbx)".
+- On Private or company (Domain) networks, and only when no Public network is connected, the sandbox has direct internet access. Windows blocks your own subnet, but other private ranges (for example reached through a VPN) stay reachable for programs that do not use the proxy. code-sbx picks the mode at launch and shows no warning.
+- If the network type changes during a session, the mode stays as launched until the next start. For example, a session started on Public that moves to Private can reach that network's own subnet.
+
+Limits:
+
+- DNS lookups from inside still work.
+- Tools that ignore proxy settings cannot connect on Public networks.
+- `ssh` does not start inside the sandbox.
+- PowerShell that an agent or a tool starts directly (for example `powershell.exe` run by Claude Code) gets no proxy; use curl or another tool that honours the proxy variables, or the IDE terminal. If you already set your own default terminal profile or profile list in the IDE, code-sbx leaves it alone and PowerShell in that terminal has no proxy.
+- Company networks and VPNs that Windows marks Private were not measured.
+- Claude Code's proxy use was checked with version 2.1.337 only.
+
+Local model servers:
+
+- The sandbox cannot reach model servers on your PC (for example Ollama at `localhost:11434`) or on other machines in your network.
+- You can run one inside the sandbox, for example a portable Ollama in the workspace (`X:`). Programs inside reach it on `127.0.0.1`.
+- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox (NVIDIA RTX 3050 Ti and AMD Radeon, with direct network access). NVIDIA Vulkan was not available.
+
 ## Folders and logs
 
 All paths are inside the code-sbx folder:
@@ -176,11 +200,11 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
-- Programs inside can reach your local network. On a network set to Public, Windows treats it as internet; setting your Windows network to Private blocks your own local subnet (including the router) for programs inside; other private ranges stay reachable (measured). But Private also makes your PC discoverable to other devices on that network, and Windows recommends Public, so only use Private on a network you trust. Blocking it fully needs administrator rights, which code-sbx does not use. A filter that works on Public networks is being worked on. Services on the PC itself (loopback) stay blocked.
+- Network: on Private or company (Domain) networks, programs inside that do not use the proxy reach other private ranges (for example through a VPN), and the mode does not change during a session. Programs that ignore proxy settings cannot connect on Public networks. DNS lookups from inside still work. See [Network](#network).
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
 - Clipboard commands and programs inside the sandbox do not work: `Get-Clipboard`, `Set-Clipboard` and programs that read or write the clipboard (for example .NET `Clipboard` calls) fail there. Pasting into the IDE with Ctrl+V and copying out of the IDE work, because the code-sbx window handles them on your side (tested for the editor and the terminal).
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
-- There is no support for company proxies for the agents yet; they need a direct internet connection.
+- Company proxies are not supported for the agents and tools inside: code-sbx's proxy connects to the internet directly from your PC.
 - There is no isolation between projects: every project in `workspace\` is readable and writable by any program or agent inside, and `X:\` is the whole workspace. Keep anything an agent must not touch outside `workspace\`.
 - Files written in the sandbox are untrusted outside it (git hooks and config, `.vscode\`, build scripts can run code with your rights on the host). Work on these projects only inside code-sbx; see [SECURITY.md](SECURITY.md).
 
@@ -190,7 +214,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - Windows programs with a window (GUI programs) started inside are invisible, and code-sbx asks their windows to close after a few seconds.
 - Tools that start `C:\Windows\System32\cmd.exe` by its full path (instead of `cmd`) can crash when cmd redirects output; code-sbx's cmd shim only helps callers that find cmd by name or through `COMSPEC`.
 - `cmd /c <full path>.exe`, `where`, and `dir` on `C:\Windows\...` fail inside; bare names, PowerShell and `X:\` paths work.
-- Git over SSH does not work (use HTTPS); `git clone file:///X:/...` fails (use a plain path).
+- Git over SSH does not work (use HTTPS); `ssh` does not start inside the sandbox; `git clone file:///X:/...` fails (use a plain path).
 - Git and some other tools show the host path of the workspace instead of `X:\`.
 - `tasklist` does not work inside (it fails, and in a terminal it may hang until Ctrl+C); use `Get-Process` in PowerShell.
 - Windows Credential Manager cannot be used inside; tools must store sign-ins in files.
