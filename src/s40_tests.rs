@@ -67,7 +67,7 @@ fn client_pid(p: &Pipe) -> Option<u32> {
 
 /// Copy of `tunnel::connect_external` (private there): resolve on the host, drop private/special/own addresses,
 /// connect to what is left.
-fn connect_external(host: &str, port: u16, local: &LocalAddrs) -> Result<TcpStream, String> {
+pub(crate) fn connect_external(host: &str, port: u16, local: &LocalAddrs) -> Result<TcpStream, String> {
     let h = host.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(host);
     let all: Vec<SocketAddr> = (h, port).to_socket_addrs().map_err(|e| format!("resolve: {e}"))?.collect();
     let any = !all.is_empty();
@@ -85,12 +85,12 @@ fn connect_external(host: &str, port: u16, local: &LocalAddrs) -> Result<TcpStre
     Err(last)
 }
 
-struct Ctx {
-    log: Mutex<Vec<String>>,
+pub(crate) struct Ctx {
+    pub(crate) log: Mutex<Vec<String>>,
     /// outbound connections that really succeeded
-    connected: AtomicUsize,
+    pub(crate) connected: AtomicUsize,
     /// pipe clients dropped because their PID is not in the job
-    dropped: AtomicUsize,
+    pub(crate) dropped: AtomicUsize,
     pid_ok: Box<dyn Fn(u32) -> bool + Send + Sync>,
     local: LocalAddrs,
     stop: AtomicBool,
@@ -161,13 +161,18 @@ fn serve(pipe: Arc<Pipe>, ctx: &Ctx) {
     }
 }
 
-struct Broker {
-    ctx: Arc<Ctx>,
+pub(crate) struct Broker {
+    pub(crate) ctx: Arc<Ctx>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Broker {
     fn start(name: &str, ac_sid: &str, user_sid: &str, pid_ok: Box<dyn Fn(u32) -> bool + Send + Sync>) -> Broker {
+        Self::start_with_mask(name, ac_sid, user_sid, pid_ok, AC_MASK)
+    }
+
+    /// S41: the sandbox ACE mask is a parameter (stock libuv needs more than `AC_MASK` to open the pipe).
+    pub(crate) fn start_with_mask(name: &str, ac_sid: &str, user_sid: &str, pid_ok: Box<dyn Fn(u32) -> bool + Send + Sync>, ac_mask: u32) -> Broker {
         let ctx = Arc::new(Ctx {
             log: Mutex::new(Vec::new()),
             connected: AtomicUsize::new(0),
@@ -177,7 +182,7 @@ impl Broker {
             stop: AtomicBool::new(false),
             pending: Mutex::new(None),
         });
-        let sd = make_sd(&format!("D:P(A;;0x{AC_MASK:X};;;{ac_sid})(A;;0x{USER_MASK:X};;;{user_sid})"));
+        let sd = make_sd(&format!("D:P(A;;0x{ac_mask:X};;;{ac_sid})(A;;0x{USER_MASK:X};;;{user_sid})"));
         let path = to_wide(&format!(r"\\.\pipe\{name}"));
         // the first instance exists before the thread starts (the client can connect at once)
         let mut first = Some(make_instance(&path, true, &sd).expect("first pipe instance"));
@@ -204,7 +209,7 @@ impl Broker {
         Broker { ctx, thread: Some(thread) }
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.ctx.stop.store(true, Ordering::SeqCst);
         if let Some(p) = self.ctx.pending.lock().unwrap().as_ref() {
             p.cancel();
@@ -215,7 +220,7 @@ impl Broker {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
         let (p, q) = (e.path(), to.join(e.file_name()));
@@ -227,7 +232,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn one_line(o: &str, max: usize) -> String {
+pub(crate) fn one_line(o: &str, max: usize) -> String {
     let s = o.replace("\r\n", " / ").replace('\n', " / ");
     let s = s.trim().to_string();
     if s.chars().count() > max { format!("{}...", s.chars().take(max).collect::<String>()) } else { s }
