@@ -278,7 +278,7 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 
 - code-sbx does not update itself or its components from upstream. They change only through a new code-sbx release that has already been tested.
 - IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
-- code-sbx itself sends no usage data.
+- code-sbx never sends any usage data.
 
 ## Performance
 
@@ -298,7 +298,7 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 
 ## Privacy
 
-- code-sbx sends no usage data.
+- code-sbx never sends any usage data.
 - Its own network use is the setup downloads from pinned URLs on `github.com` and `www.nuget.org`, each checked against a fixed SHA-256 value. Network use by programs inside the sandbox is described in [Network](#network).
 - Logs stay on your PC in the code-sbx folder (see [Folders and logs](#folders-and-logs)). `net-broker.log` and `ide-net.log` exist only in diagnose mode.
 - `report` redacts names and paths and sends nothing; you decide what leaves your PC.
