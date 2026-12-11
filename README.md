@@ -36,7 +36,7 @@ Lately, AI coding agents seem to make more unpredictable, sometimes hallucinated
 1. Download the release zip from the [latest release](https://github.com/skttr87/code-sbx/releases/latest).
 
 > [!NOTE]
-> It is recommended to extract and use it on your other drive, like `D:\` or `E:\`.
+> Extract it into a folder on a drive other than `C:`, for example `D:\code-sbx` or `E:\code-sbx` (not directly into `D:\`; see [Where to install](#where-to-install)).
 
 2. One-time setup only: double-click `setup.bat`. Setup asks `Proceed? [y/N]:`. Type `y` and press Enter. If you only press Enter, that means No and setup stops. Setup then downloads the parts it needs. At the end it prints "Setup finished. You can now open code-sbx.exe."
 
