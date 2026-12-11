@@ -18,9 +18,16 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 - Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as its own drive letter (normally `X:`). Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
 - No admin rights needed by design (standard-user verification pending): no administrator prompt, no driver, no virtual machine, no WSL.
 
+> [!WARNING]
+> code-sbx is designed to reduce what AI agents and other programs inside can reach, but it cannot guarantee to protect your PC, your data or confidential information. Keep backups, and don't keep secrets in your projects that you can't afford to lose. See [Known limits](#known-limits) and [SECURITY.md](SECURITY.md).
+
+<br>
+
 ## Why I built code-sbx
 
-<!-- Ihsan: short personal story here -->
+Lately, AI coding agents seem to make more unpredictable, sometimes hallucinated decisions. Maybe it's just what I see, maybe it's happening everywhere. My projects share a drive with my personal files, and I didn't want to give up near-native speed by working inside a VM. So I built code-sbx: the agent gets my project, not my whole PC.
+
+<br>
 
 ## Quick start
 
@@ -93,6 +100,8 @@ The [full list](#known-limits) and [SECURITY.md](SECURITY.md) have the details.
 
 ---
 
+<br>
+
 ## About code-sbx
 
 code-sbx runs a VSCodium IDE server and everything started from it (terminals, extensions, AI agents such as Claude Code and Antigravity, Git, Python, build tools) inside a Windows sandbox. You see the IDE in code-sbx's own window on your desktop.
@@ -101,6 +110,8 @@ The sandbox uses standard Windows features (a Less Privileged AppContainer (LPAC
 
 code-sbx runs from the folder you unpack it into. It is not fully self-contained: it registers a per-user AppContainer profile in your registry and sets permissions on its own folder (`cleanup-host --profile` removes the profile).
 
+<br>
+
 ## Requirements
 
 - Windows 10 or 11 x64: designed for both; tested so far only on Windows 11 IoT Enterprise LTSC 2024 (24H2, build 26100).
@@ -108,6 +119,8 @@ code-sbx runs from the folder you unpack it into. It is not fully self-contained
 - The Microsoft Edge WebView2 Runtime (included in Windows 11; on Windows 10 install it from Microsoft if code-sbx says it is missing).
 - Internet: setup follows the Windows proxy setting for its downloads. Company proxies are not supported for the agents and tools inside; see [Network](#network).
 - code-sbx.exe is not code-signed yet, so Windows SmartScreen may warn on the first run.
+
+<br>
 
 ## Where to install
 
@@ -118,6 +131,8 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 - A OneDrive-synced folder gives a warning (sign-in tokens would sync to the cloud; move the folder). So does a folder path longer than 120 characters.
 - FAT32 and exFAT drives are refused. ReFS is untested.
 - Start code-sbx once right after unzipping (setup does this): until then the folder keeps the permissions of its parent folder.
+
+<br>
 
 ## First start
 
@@ -139,6 +154,8 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
    None of these is included in the code-sbx zip. Their versions, licences and sources are listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
    `setup --cache-dir <folder>`: files in that folder are used when they are present under their exact pinned file names; anything missing is downloaded. A file with the wrong hash is an error.
+
+<br>
 
 ## Your projects
 
@@ -177,6 +194,8 @@ Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and lin
 
 5. **Good to know.** The project appears as its own drive letter: the one used last if it is free, else `X:`, else the first free letter from `Z:` down to `D:`. You also see that drive in Explorer during the session. Everything inside can read, change and delete the project. Use Git and backups.
 
+<br>
+
 ## Daily use
 
 | Command | What it does |
@@ -200,6 +219,8 @@ Every start runs crash recovery and a launch self-test first. The self-test chec
 **After a crash** (power loss, a killed process): run `.\code-sbx.exe cleanup-host` once. The next normal start also repairs the leftovers it can find.
 
 **Agent sign-ins** use the paste-code flow: the sign-in page opens in your normal browser (code-sbx asks first), and you paste the code back into the IDE.
+
+<br>
 
 ## Network
 
@@ -226,6 +247,8 @@ Local model servers:
 - You can run one inside the sandbox, for example a portable Ollama in the workspace (`X:`). Programs inside reach it on `127.0.0.1`.
 - GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox on one PC (NVIDIA RTX 3050 Ti and AMD Radeon). NVIDIA Vulkan was not available.
 
+<br>
+
 ## Folders and logs
 
 All paths are inside the code-sbx folder:
@@ -249,6 +272,8 @@ Logs:
 - The raw logs in a diagnose folder are not redacted; only its `report.txt` is. Host names stay in `report.txt`, including the refused ones from `net-broker.log`.
 - Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 
+<br>
+
 ## What code-sbx changes on your PC
 
 Everything below is done for your user only, without administrator rights.
@@ -263,6 +288,8 @@ Everything below is done for your user only, without administrator rights.
 
 Known gap: when Windows logs off or shuts down while a session is open, the sandbox programs are ended, but the drive label can **remain** until your next code-sbx launch or `cleanup-host`.
 
+<br>
+
 ## Reporting a bug
 
 1. Double-click `diagnose.bat` (or run `.\code-sbx.exe diagnose`). It starts code-sbx as usual, with extra logging. The window title says "diagnose mode".
@@ -274,11 +301,15 @@ If the problem is that code-sbx does not start, run `.\code-sbx.exe report` inst
 
 Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can hold commands you typed, sign-in files and other private data. Do not paste tokens into an issue. A suspected security problem goes to the private channel in [SECURITY.md](SECURITY.md), not into a public issue.
 
+<br>
+
 ## Updates
 
 - code-sbx does not update itself or its components from upstream. They change only through a new code-sbx release that has already been tested.
 - IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
 - code-sbx never sends any usage data.
+
+<br>
 
 ## Performance
 
@@ -296,6 +327,8 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 | Memory at idle (private) | about 270 MB for the programs inside the sandbox, about 400 MB for the IDE window (WebView2), about 7 MB for `code-sbx.exe` itself |
 | Disk | 0.7 MB zip. About 450 MB after setup (IDE server 200 MB, Node.js 89 MB, Git 83 MB, Python 62 MB); the IDE's profile and state add about 60 MB with use. |
 
+<br>
+
 ## Privacy
 
 - code-sbx never sends any usage data.
@@ -303,6 +336,8 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 - Logs stay on your PC in the code-sbx folder (see [Folders and logs](#folders-and-logs)). `net-broker.log` and `ide-net.log` exist only in diagnose mode.
 - `report` redacts names and paths and sends nothing; you decide what leaves your PC.
 - IDE telemetry and update checks are off by default (see [Updates](#updates)).
+
+<br>
 
 ## Known limits
 
@@ -343,6 +378,8 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - File downloads and file pickers of the browser view are blocked; "Show Local" in Open Folder does not work.
 - Crash recovery: if code-sbx itself crashes, run `cleanup-host` (see above).
 
+<br>
+
 ## Licence
 
 code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future License (FCL-1.0-ALv2). In plain words:
@@ -353,9 +390,13 @@ code-sbx is licensed under the Fair Core License, Version 1.0, ALv2 Future Licen
 
 This summary is not the licence. The [LICENSE](LICENSE) file is the binding text; [NOTICE](NOTICE) has the copyright and trademark notes.
 
+<br>
+
 ## Forks and branding
 
 All rights to the code-sbx name, logo, icon, and Ihsan branding are reserved and excluded from the FCL-1.0-ALv2 licence. Any permitted redistribution of a modified version must remove this branding by replacing `product_name`, `company_name`, and `icon.ico` in `branding\brand.toml` and rebuilding from source, so it cannot be confused with an official release.
+
+<br>
 
 ## Third-party software
 
