@@ -7,7 +7,9 @@
 //! (the drive letter changes between launches, the root does not). On the next launch with the same
 //! workspace root it is turned into the `?folder=` of the start URL after it was checked against the disk
 //! again (exists, and its real path stays inside the workspace root, which rules out reparse-point
-//! escapes). A missing or invalid entry is ignored. The open <folder> argument names the workspace ROOT (mapped to the\n//! drive), not the folder the IDE has open, so it does not stop the restore: the same root restores, another root\n//! opens at the drive root.
+//! escapes). A missing or invalid entry is ignored. The open <folder> argument names the workspace ROOT (mapped to the
+//! drive), not the folder the IDE has open, so it does not stop the restore: the same root restores, another root
+//! opens at the drive root.
 
 use std::path::{Path, PathBuf};
 

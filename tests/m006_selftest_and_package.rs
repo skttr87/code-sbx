@@ -103,7 +103,7 @@ fn m006_selftest_default_and_host_e2e() {
         "setup should stage README.md"
     );
 
-    // 1. Default self-test (9 host-free checks, zero host mutations)
+    // 1. Default self-test (7 checks, nothing outside the code-sbx folder changes)
     let st_out = Command::new(&exe)
         .arg("self-test")
         .output()
@@ -115,14 +115,14 @@ fn m006_selftest_default_and_host_e2e() {
         "self-test failed (code={:?}):\nstdout:\n{st_stdout}\nstderr:\n{st_stderr}",
         st_out.status.code()
     );
-    for i in 1..=9 {
+    for i in 1..=7 {
         let needle = format!("[PASS] #{i:02} ");
         assert!(
             st_stdout.contains(&needle),
             "self-test output missing check `{needle}`:\n{st_stdout}"
         );
     }
-    assert!(!st_stdout.contains("#10 "), "default mode has no host checks:\n{st_stdout}");
+    assert!(!st_stdout.contains("#08 "), "default mode has no host checks:\n{st_stdout}");
 
     // 2. Host self-test (--host): runs checks + CredMan roundtrip + profile cleanup verification
     let host_out = Command::new(&exe)
@@ -137,8 +137,8 @@ fn m006_selftest_default_and_host_e2e() {
         host_out.status.code()
     );
     assert!(
-        host_stdout.contains("[PASS] #10 ") && host_stdout.contains("[PASS] #11 "),
-        "self-test --host missing #10/#11:\n{host_stdout}"
+        host_stdout.contains("[PASS] #08 ") && host_stdout.contains("[PASS] #09 "),
+        "self-test --host missing #08/#09:\n{host_stdout}"
     );
     assert!(
         !dist_root.join("data").join("host-changes.log").exists(),

@@ -39,7 +39,7 @@ const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
 const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x00;
 
-/// Access mask for Tier-2 AppContainer `Modify` on `workspace\` and `sandbox-data\`.
+/// Access mask for Tier-2 AppContainer `Modify` on `workspace\`.
 const AC_MODIFY_MASK: u32 =
     FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | SYNCHRONIZE;
 /// Access mask for Tier-2 AppContainer `RX` on `tools\`.
@@ -725,7 +725,6 @@ pub fn stamp_dist_acls(dist_root: &Path, ac_sid: &OwnedSid) -> Result<(), String
     let user_sid = current_user_sid()?;
 
     apply_dir_policy(&dist_root.join("workspace"), dist_root, DirPolicy::Workspace, &user_sid, ac_sid)?;
-    apply_dir_policy(&dist_root.join("sandbox-data"), dist_root, DirPolicy::Workspace, &user_sid, ac_sid)?;
     apply_dir_policy(&dist_root.join("tools"), dist_root, DirPolicy::Tools, &user_sid, ac_sid)?;
     apply_dir_policy(&dist_root.join("data"), dist_root, DirPolicy::PrivateHost, &user_sid, ac_sid)?;
     // The sandbox profile (TEMP, APPDATA, HOME, git config) is the one writable place under `data`.
@@ -741,7 +740,7 @@ pub fn stamp_dist_acls(dist_root: &Path, ac_sid: &OwnedSid) -> Result<(), String
 }
 
 /// The dist folders with their own policy above (never stamped here).
-const POLICY_DIRS: [&str; 4] = ["workspace", "sandbox-data", "tools", "data"];
+const POLICY_DIRS: [&str; 3] = ["workspace", "tools", "data"];
 
 /// H4: the only dist-root items that get the host-only DACL (lower case): the exe, the config, the
 /// branding and download cache folders and the files the release package ships (scripts\package.py).

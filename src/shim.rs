@@ -1,11 +1,8 @@
-//! Shared helpers of the sandbox session: the ConPTY engine used by `code-sbx shell`, the Zero-AI-Trace
-//! git guard and `.git\info\exclude` sync, and the project-root resolution of the boundary hook.
+//! Shared helper of the sandbox session: the ConPTY engine used by `code-sbx shell`.
 //! (The desktop shims were removed in M009 Step 5.)
 
-use std::fs;
 use std::io::Write;
 use std::mem::size_of;
-use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,20 +21,6 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 
 use crate::{OwnedHandle, format_win32_error, last_win32_error};
-
-const AI_EXCLUDE_ENTRIES: &[&str] = &[
-    "/AGENTS.md",
-    "/agent.md",
-    "/CLAUDE.md",
-    "/GEMINI.md",
-    "/.claude/",
-    "/.gemini/",
-    "/.agents/",
-    "/.agent/",
-    "/.claudeignore",
-    "/.geminiignore",
-    "/.ignore",
-];
 
 struct OwnedPseudoConsole(HPCON);
 
@@ -83,104 +66,6 @@ impl Drop for ConsoleModeGuard {
             SetConsoleMode(self.handle, self.original_mode);
         }
     }
-}
-
-fn normalize_path_str(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    stripped.trim_end_matches('\\').to_ascii_lowercase()
-}
-
-fn is_inside(path: &Path, root: &Path) -> bool {
-    let p = normalize_path_str(path);
-    let r = normalize_path_str(root);
-    p == r || p.starts_with(&format!("{r}\\"))
-}
-
-/// Resolve `CODESBX_PROJECT_ROOT` inside `dist_root\workspace\`.
-pub fn resolve_project_root(dist_root: &Path, original_cwd: &Path) -> PathBuf {
-    let ws_root = dist_root.join("workspace");
-    if let Ok(env_proj) = std::env::var("CODESBX_PROJECT_ROOT") {
-        let p = PathBuf::from(env_proj.trim());
-        if is_inside(&p, &ws_root) {
-            return p;
-        }
-    }
-    if is_inside(original_cwd, &ws_root) {
-        let ws_norm = normalize_path_str(&ws_root);
-        let cwd_norm = normalize_path_str(original_cwd);
-        if let Some(rel) = cwd_norm.strip_prefix(&format!("{ws_norm}\\")) {
-            if let Some(first_seg) = rel.split('\\').next() {
-                if !first_seg.is_empty() {
-                    return ws_root.join(first_seg);
-                }
-            }
-        }
-    }
-    ws_root
-}
-
-/// Idempotently ensure `<project>\.git\info\exclude` contains local AI/agent exclusions.
-/// Never touches `<project>\.gitignore`.
-pub fn sync_git_info_exclude(project_root: &Path) -> Result<(), String> {
-    let info_dir = project_root.join(".git").join("info");
-    if !project_root.join(".git").is_dir() {
-        return Ok(());
-    }
-    fs::create_dir_all(&info_dir)
-        .map_err(|e| format!("create_dir_all(`{}`) failed: {e}", info_dir.display()))?;
-    let exclude_path = info_dir.join("exclude");
-    let existing = fs::read_to_string(&exclude_path).unwrap_or_default();
-    let mut lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
-    let mut changed = false;
-    for &entry in AI_EXCLUDE_ENTRIES {
-        if !lines.iter().any(|l| l.trim() == entry) {
-            lines.push(entry.to_string());
-            changed = true;
-        }
-    }
-    if changed {
-        let mut out = lines.join("\n");
-        out.push('\n');
-        fs::write(&exclude_path, out)
-            .map_err(|e| format!("write(`{}`) failed: {e}", exclude_path.display()))?;
-    }
-    Ok(())
-}
-
-/// Zero-AI-Trace Git Guard: rejects `git commit` with AI attribution trailers or `git add -f`
-/// on excluded AI files when `hide_ai_traces = true`.
-pub fn check_zero_ai_trace_git_guard(cmd: &str) -> Result<(), String> {
-    let lower = cmd.to_ascii_lowercase();
-    if lower.contains("git") && lower.contains("commit") {
-        for forbidden in ["co-authored-by:", "generated with", "noreply@anthropic.com"] {
-            if lower.contains(forbidden) {
-                return Err(format!(
-                    "[code-sbx GIT GUARD] Refusing `git commit` containing `{forbidden}`. Use clean human commit messages only."
-                ));
-            }
-        }
-    }
-    if lower.contains("git")
-        && lower.contains("add")
-        && (lower.contains(" -f") || lower.contains("--force"))
-    {
-        for excluded in [
-            "agents.md",
-            "claude.md",
-            "gemini.md",
-            ".claude",
-            ".gemini",
-            ".agents",
-        ] {
-            if lower.contains(excluded) {
-                return Err(format!(
-                    "[code-sbx GIT GUARD] Refusing `git add -f` on excluded file `{excluded}`. Keep AI files in `.git/info/exclude` only."
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn create_inheritable_pipe(inherit_read: bool, inherit_write: bool) -> Result<(OwnedHandle, OwnedHandle), String> {
@@ -378,24 +263,6 @@ pub fn run_conpty_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn git_guard_blocks_ai_trailers_and_force_add() {
-        assert!(check_zero_ai_trace_git_guard(r#"git commit -m "feat: ok""#).is_ok());
-        assert!(
-            check_zero_ai_trace_git_guard(r#"git commit -m "Co-Authored-By: Claude""#).is_err()
-        );
-        assert!(check_zero_ai_trace_git_guard("git add -f CLAUDE.md").is_err());
-        assert!(check_zero_ai_trace_git_guard("git add src/main.rs").is_ok());
-    }
-
-    #[test]
-    fn ai_exclude_entries_are_root_anchored_and_preserve_plan() {
-        assert!(!AI_EXCLUDE_ENTRIES.contains(&"plan/"));
-        assert!(!AI_EXCLUDE_ENTRIES.contains(&"spikes/"));
-        assert!(AI_EXCLUDE_ENTRIES.contains(&"/CLAUDE.md"));
-        assert!(AI_EXCLUDE_ENTRIES.contains(&"/.claude/"));
-    }
 
     #[test]
     fn strips_xterm_focus_in_and_out_sequences() {

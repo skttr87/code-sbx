@@ -5,7 +5,6 @@
 [identity]
 git_name = ""
 git_email = ""
-github_user = ""
 
 [network]
 # Only "internet_only" (default) is supported. There is no offline mode yet; any other value stops code-sbx
@@ -13,10 +12,6 @@ github_user = ""
 tier2_network = "internet_only"
 
 [agents]
-hide_ai_traces = true
-# "block" or "warn"
-boundary_mode = "block"
-confirm_multi_file_edits = false
 # Write a short list of sandbox facts for AI agents at every launch (Claude Code: ~/.claude/rules/code-sbx.md;
 # Antigravity / Gemini CLI: the code-sbx block in ~/.gemini/GEMINI.md). Off until measured. Default: false
 # environment_facts = false

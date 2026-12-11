@@ -45,7 +45,6 @@ fn m003_heal_project_inheritance_clears_a_protected_dacl_fast_and_idempotently()
     fs::create_dir_all(&proj_dir).unwrap();
     fs::create_dir_all(dist_root.join("tools")).unwrap();
     fs::create_dir_all(dist_root.join("data")).unwrap();
-    fs::create_dir_all(dist_root.join("sandbox-data")).unwrap();
     stamp_dist_acls(&dist_root, &ac_sid).expect("stamp_dist_acls");
 
     // make the project DACL protected (breaks inheritance)

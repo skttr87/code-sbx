@@ -65,7 +65,6 @@ pub mod shim;
 pub mod token;
 pub mod theme;
 pub mod tunnel;
-pub mod venv;
 pub mod warn;
 pub mod watcher;
 pub mod window;
@@ -347,7 +346,7 @@ mod tests {
             for arg in ["__probe", "__probe-ole", "__relay", "__mcp-shell"] {
                 assert_eq!(staged_copy_refusal(exe, Some(arg)), None, "{exe:?} {arg}");
             }
-            for arg in [None, Some("open"), Some("shell"), Some("setup"), Some("logout"), Some("cleanup-host"), Some("self-test"), Some("about"), Some("--help"), Some("check-boundary"), Some("audit")] {
+            for arg in [None, Some("open"), Some("shell"), Some("setup"), Some("logout"), Some("cleanup-host"), Some("self-test"), Some("about"), Some("--help")] {
                 assert!(staged_copy_refusal(exe, arg).is_some(), "{exe:?} {arg:?} must be refused");
             }
         }

@@ -58,8 +58,6 @@ fn m009_staged_copies_refuse_every_subcommand_except_the_in_sandbox_ones() {
             vec!["logout"],
             vec!["cleanup-host", "--dry-run"],
             vec!["self-test"],
-            vec!["check-boundary"],
-            vec!["audit"],
             vec!["log"],
             vec!["--accept-host-changes"],
             vec!["typo"],

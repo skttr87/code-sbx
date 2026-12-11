@@ -1,48 +1,5 @@
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
-
-use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
-use windows_sys::Win32::Security::Credentials::{
-    CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree,
-};
-
-use crate::{from_wide, last_win32_error};
-
-const HOST_CRED_PREFIXES: &[&str] = &["vscodium", "vscode", "antigravity", "agy"];
-
-struct CredListGuard(*mut *mut CREDENTIALW);
-
-impl Drop for CredListGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                CredFree(self.0.cast());
-            }
-        }
-    }
-}
-
-fn wide_ptr_to_string(ptr: *const u16) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    let mut len = 0usize;
-    unsafe {
-        while *ptr.add(len) != 0 {
-            len += 1;
-        }
-        from_wide(std::slice::from_raw_parts(ptr, len))
-    }
-}
-
-fn is_known_host_cred_target(target: &str) -> bool {
-    let lower = target.to_ascii_lowercase();
-    HOST_CRED_PREFIXES
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-}
 
 /// Delete a file below `base` (the sandbox can plant links there): a link on the path means the
 /// file is skipped with a warning, never followed or deleted.
@@ -123,63 +80,8 @@ fn remove_global_storage_state(base: &Path, user_data: &Path, removed: &mut Vec<
     Ok(())
 }
 
-/// Enumerate Windows Credential Manager entries matching known Antigravity/VSCodium prefixes
-/// and prompt `y/N` per entry before calling `CredDeleteW`.
-pub fn logout_host_credentials() -> Result<Vec<String>, String> {
-    let mut count = 0u32;
-    let mut creds_ptr: *mut *mut CREDENTIALW = null_mut();
-    let ok = unsafe { CredEnumerateW(null(), 0, &raw mut count, &raw mut creds_ptr) };
-    if ok == 0 {
-        let err = unsafe { GetLastError() };
-        if err == ERROR_NOT_FOUND {
-            return Ok(Vec::new());
-        }
-        return Err(format!(
-            "CredEnumerateW failed: {}",
-            crate::format_win32_error(err)
-        ));
-    }
-    let _guard = CredListGuard(creds_ptr);
-
-    let creds = unsafe { std::slice::from_raw_parts(creds_ptr, count as usize) };
-    let mut deleted = Vec::new();
-
-    for &cred_ptr in creds {
-        if cred_ptr.is_null() {
-            continue;
-        }
-        let cred = unsafe { &*cred_ptr };
-        let target = wide_ptr_to_string(cred.TargetName);
-        if !is_known_host_cred_target(&target) {
-            continue;
-        }
-
-        print!("Delete host credential `{target}` (type {})? [y/N]: ", cred.Type);
-        io::stdout()
-            .flush()
-            .map_err(|e| format!("stdout flush failed: {e}"))?;
-        let mut line = String::new();
-        io::stdin()
-            .read_line(&mut line)
-            .map_err(|e| format!("stdin read failed: {e}"))?;
-        let ans = line.trim().to_ascii_lowercase();
-        if ans == "y" || ans == "yes" {
-            let del_ok = unsafe { CredDeleteW(cred.TargetName, cred.Type, 0) };
-            if del_ok == 0 {
-                return Err(format!(
-                    "CredDeleteW(`{target}`) failed: {}",
-                    last_win32_error()
-                ));
-            }
-            deleted.push(target);
-        }
-    }
-
-    Ok(deleted)
-}
-
-/// Run `code-sbx.exe logout [--host-credentials]`.
-pub fn run_logout(dist_root: &Path, include_host_credentials: bool) -> Result<(), String> {
+/// Run `code-sbx.exe logout`.
+pub fn run_logout(dist_root: &Path) -> Result<(), String> {
     // L4: never delete sign-in files under a running session; the lock is held until logout is done
     let _lock = crate::session::SessionLock::acquire().map_err(|e| {
         if e == crate::session::ALREADY_RUNNING {
@@ -197,17 +99,6 @@ pub fn run_logout(dist_root: &Path, include_host_credentials: bool) -> Result<()
         }
     }
 
-    if include_host_credentials {
-        let deleted = logout_host_credentials()?;
-        if deleted.is_empty() {
-            println!("logout: no matching host credentials deleted.");
-        } else {
-            for t in deleted {
-                println!("logout: deleted host credential `{t}`");
-            }
-        }
-    }
-
     Ok(())
 }
 
@@ -215,16 +106,6 @@ pub fn run_logout(dist_root: &Path, include_host_credentials: bool) -> Result<()
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn host_target_filter_is_strict() {
-        assert!(is_known_host_cred_target("vscodium/github.auth"));
-        assert!(is_known_host_cred_target("Antigravity Safe Storage"));
-        assert!(is_known_host_cred_target("vscode/oauth"));
-        assert!(is_known_host_cred_target("agy/token"));
-        assert!(!is_known_host_cred_target("WindowsLive:target=virtualapp/didlogical"));
-        assert!(!is_known_host_cred_target("git:https://github.com"));
-    }
 
     #[test]
     fn logout_refuses_while_a_session_holds_the_lock() {
@@ -235,11 +116,11 @@ mod tests {
         fs::create_dir_all(cred.parent().unwrap()).unwrap();
         fs::write(&cred, "{}").unwrap();
         let held = crate::session::SessionLock::acquire().expect("lock");
-        let err = run_logout(&dist, false).unwrap_err();
+        let err = run_logout(&dist).unwrap_err();
         assert!(err.contains("close the code-sbx window first"), "{err}");
         assert!(cred.exists(), "nothing deleted while a session runs");
         drop(held);
-        run_logout(&dist, false).unwrap();
+        run_logout(&dist).unwrap();
         assert!(!cred.exists());
         let _ = fs::remove_dir_all(&dist);
     }

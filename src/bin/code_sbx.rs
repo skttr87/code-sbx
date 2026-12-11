@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use code_sbx::boundary::{run_audit, run_check_boundary};
 use code_sbx::cleanup::{CleanupOptions, run_cleanup_command};
 use code_sbx::isolation::run_isolation_selftest;
 use code_sbx::logout::run_logout;
@@ -63,7 +62,7 @@ fn print_help() {
     println!("  setup [--cache-dir <dir>] [--accept-host-changes]");
     println!("                          Download/verify and install the IDE server, Node, Python, MinGit,");
     println!("                          rg and the WebView2 loader (SHA-256 pinned; offline from --cache-dir)");
-    println!("  self-test [--host]      Run the host-free checks (or --host with reversible HKCU test)");
+    println!("  self-test [--host]      Run the checks that need no sandbox session (or --host with reversible HKCU test)");
     println!("  self-test --isolation [--accept-host-changes]");
     println!("                          Start a sandbox session, run the launch self-test, a short command");
     println!("                          and the IDE checks (server in the job, no debug port, clipboard");
@@ -79,8 +78,7 @@ fn print_help() {
     println!("                          code-sbx session is running (session lock held).");
     println!("                          --workspace also looks for a mapping of that workspace folder");
     println!("                          (mappings of earlier sessions are found from their state files).");
-    println!("  logout [--host-credentials]");
-    println!("                          Wipe sandbox credentials (or opt-in host credentials)");
+    println!("  logout                  Wipe the sandbox sign-in files (Claude, Gemini/Antigravity, IDE state)");
     println!("  log [--all]             Show where the logs are, their sizes, what they hold and never");
     println!("                          hold, and the last 40 lines of data\\security.log (--all: the");
     println!("                          whole file). Read-only; works with or without a session.");
@@ -94,8 +92,6 @@ fn print_help() {
     println!("                          Notepad. --isolation also runs the isolation self-test (only when");
     println!("                          no session runs). Read it, then attach it to a GitHub issue.");
     println!("  about                   Show version, licence, and disclaimer information");
-    println!("  audit [--clear]         Print or clear boundary audit log events");
-    println!("  check-boundary          PreToolUse / BeforeTool boundary hook (reads stdin JSON)");
     println!("  help                    Show this help message");
     println!();
     println!("Options:");
@@ -175,27 +171,10 @@ fn main() {
             }
         }
         Some("logout") => {
-            let host_creds = args.iter().any(|a| a == "--host-credentials");
-            if let Err(e) = run_logout(&dist_root, host_creds) {
+            if let Err(e) = run_logout(&dist_root) {
                 eprintln!("logout failed: {e}");
                 std::process::exit(1);
             }
-        }
-        Some("check-boundary") => {
-            let root = args
-                .get(2)
-                .map(PathBuf::from)
-                .unwrap_or_else(resolve_dist_root);
-            std::process::exit(run_check_boundary(&root));
-        }
-        Some("audit") => {
-            let clear = args.iter().any(|a| a == "--clear");
-            let root = args
-                .get(2)
-                .filter(|a| *a != "--clear")
-                .map(PathBuf::from)
-                .unwrap_or_else(resolve_dist_root);
-            std::process::exit(run_audit(&root, clear));
         }
         Some("shell") => {
             let workspace = flag_value(&args, "--workspace");

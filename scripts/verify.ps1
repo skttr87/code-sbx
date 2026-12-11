@@ -1,13 +1,13 @@
 # Build and test gate for code-sbx (AGENTS.md sections 3 and 5).
 # Usage: powershell -NoProfile -File .\scripts\verify.ps1 [-Lib] [-Test <name>] [-Full] [-Ci]
 # -Ci (GitHub Actions): uses the cargo/rustup toolchain on PATH (the workflow sets RUSTUP_TOOLCHAIN) and the
-# runner's TEMP instead of `.toolchain\` and `.tmp\`, and skips the lib test that needs the project `.venv`.
+# runner's TEMP instead of `.toolchain\` and `.tmp\`.
 param([switch]$Lib, [string]$Test, [switch]$Full, [switch]$Ci)
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ($Ci) {
     $cargo = 'cargo'
     New-Item -ItemType Directory -Force (Join-Path $root '.tmp') | Out-Null
-    $skipArgs = @('--', '--skip', 'real_venv_relocates_from_short_to_long_path_with_spaces')
+    $skipArgs = @()
 } else {
     $env:RUSTUP_HOME = Join-Path $root '.toolchain\rustup'
     $env:CARGO_HOME = Join-Path $root '.toolchain\cargo'

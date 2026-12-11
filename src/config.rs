@@ -7,7 +7,6 @@ pub const DEFAULT_SANDBOX_TOML: &str = include_str!("../assets/sandbox.toml");
 pub struct IdentityConfig {
     pub git_name: String,
     pub git_email: String,
-    pub github_user: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,9 +16,6 @@ pub struct NetworkConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsConfig {
-    pub hide_ai_traces: bool,
-    pub boundary_mode: String,
-    pub confirm_multi_file_edits: bool,
     /// Seed the agent environment facts (Claude Code rules file + combined GEMINI.md block). Default
     /// false until the A/B measurement passes (M010 Step 7b ship gate).
     pub environment_facts: bool,
@@ -126,16 +122,16 @@ const REMOVED_KEYS: &[(&str, &str)] = &[
     ("env", "*"),
     ("agents", "cleanup_on_exit"),
     ("compat", "tier2_shell"),
+    ("identity", "github_user"),
+    ("agents", "hide_ai_traces"),
+    ("agents", "boundary_mode"),
+    ("agents", "confirm_multi_file_edits"),
 ];
 
 const KNOWN_KEYS: &[(&str, &str)] = &[
     ("identity", "git_name"),
     ("identity", "git_email"),
-    ("identity", "github_user"),
     ("network", "tier2_network"),
-    ("agents", "hide_ai_traces"),
-    ("agents", "boundary_mode"),
-    ("agents", "confirm_multi_file_edits"),
     ("agents", "environment_facts"),
     ("compat", "cmd_shim"),
     ("workspace", "drive_letter"),
@@ -196,15 +192,11 @@ impl Default for SandboxConfig {
             identity: IdentityConfig {
                 git_name: String::new(),
                 git_email: String::new(),
-                github_user: String::new(),
             },
             network: NetworkConfig {
                 tier2_network: "internet_only".to_string(),
             },
             agents: AgentsConfig {
-                hide_ai_traces: true,
-                boundary_mode: "block".to_string(),
-                confirm_multi_file_edits: false,
                 environment_facts: false,
             },
             compat: CompatConfig { cmd_shim: true },
@@ -270,18 +262,11 @@ impl SandboxConfig {
         out.push_str("[identity]\n");
         push_kv_str(&mut out, "git_name", &self.identity.git_name);
         push_kv_str(&mut out, "git_email", &self.identity.git_email);
-        push_kv_str(&mut out, "github_user", &self.identity.github_user);
 
         out.push_str("\n[network]\n");
         push_kv_str(&mut out, "tier2_network", &self.network.tier2_network);
 
         out.push_str("\n[agents]\n");
-        out.push_str(&format!("hide_ai_traces = {}\n", self.agents.hide_ai_traces));
-        push_kv_str(&mut out, "boundary_mode", &self.agents.boundary_mode);
-        out.push_str(&format!(
-            "confirm_multi_file_edits = {}\n",
-            self.agents.confirm_multi_file_edits
-        ));
         out.push_str(&format!("environment_facts = {}\n", self.agents.environment_facts));
 
         out.push_str("\n[compat]\n");
@@ -322,7 +307,6 @@ impl SandboxConfig {
         match (section, key) {
             ("identity", "git_name") => self.identity.git_name = val.into_string(line_no)?,
             ("identity", "git_email") => self.identity.git_email = val.into_string(line_no)?,
-            ("identity", "github_user") => self.identity.github_user = val.into_string(line_no)?,
             ("network", "tier2_network") => {
                 let v = val.into_string(line_no)?;
                 // M3: only internet access is implemented; an offline value would be silently ignored
@@ -335,11 +319,6 @@ impl SandboxConfig {
                         ))
                     }
                 }
-            }
-            ("agents", "hide_ai_traces") => self.agents.hide_ai_traces = val.into_bool(line_no)?,
-            ("agents", "boundary_mode") => self.agents.boundary_mode = val.into_string(line_no)?,
-            ("agents", "confirm_multi_file_edits") => {
-                self.agents.confirm_multi_file_edits = val.into_bool(line_no)?;
             }
             ("agents", "environment_facts") => {
                 // anything but a boolean is not an error: warn and use the default (false)
@@ -477,13 +456,6 @@ impl TomlValue {
         match self {
             TomlValue::Str(s) => Ok(s),
             _ => Err(format!("line {line_no}: expected string")),
-        }
-    }
-
-    fn into_bool(self, line_no: usize) -> Result<bool, String> {
-        match self {
-            TomlValue::Bool(b) => Ok(b),
-            _ => Err(format!("line {line_no}: expected boolean")),
         }
     }
 
@@ -698,9 +670,6 @@ mod tests {
     #[test]
     fn default_template_parses_and_roundtrips() {
         let parsed = SandboxConfig::parse_toml(DEFAULT_SANDBOX_TOML).expect("parse default");
-        assert!(parsed.agents.hide_ai_traces);
-        assert_eq!(parsed.agents.boundary_mode, "block");
-        assert!(!parsed.agents.confirm_multi_file_edits);
         assert_eq!(parsed, SandboxConfig::default(), "the shipped file holds the defaults");
 
         let serialized = parsed.to_toml();
@@ -722,12 +691,12 @@ mod tests {
     fn unknown_and_removed_keys_warn_but_never_fail() {
         // an old sandbox.toml (as written by M001-M009) still loads
         let old = "[branding]\napp_name = \"code-sbx\"\n[editor]\nwindow_title = \"x\"\nauto_create_venv_on_enter = false\n\
-                   [extensions]\ndefault = [\"a.b\", \"c.d\"]\n[agents]\ncleanup_on_exit = false\nhide_ai_traces = false\n\
+                   [extensions]\ndefault = [\"a.b\", \"c.d\"]\n[agents]\ncleanup_on_exit = false\nhide_ai_traces = false\nboundary_mode = \"warn\"\nconfirm_multi_file_edits = true\n[identity]\ngithub_user = \"x\"\ngit_name = \"Ihsan\"\n\
                    [compat]\ntier2_shell = \"cmd\"\n[env]\nFOO = \"bar\"\n";
         let c = SandboxConfig::parse_toml(old).expect("an old file loads");
-        assert!(!c.agents.hide_ai_traces, "known keys next to removed ones still apply");
+        assert_eq!(c.identity.git_name, "Ihsan", "known keys next to removed ones still apply");
         let w = |s: &str, k: &str| unknown_key_warning(s, k, 7);
-        for (s, k) in [("branding", "app_name"), ("editor", "window_title"), ("extensions", "default"), ("env", "FOO"), ("agents", "cleanup_on_exit"), ("compat", "tier2_shell")] {
+        for (s, k) in [("branding", "app_name"), ("editor", "window_title"), ("extensions", "default"), ("env", "FOO"), ("agents", "cleanup_on_exit"), ("compat", "tier2_shell"), ("identity", "github_user"), ("agents", "hide_ai_traces"), ("agents", "boundary_mode"), ("agents", "confirm_multi_file_edits")] {
             let m = w(s, k).unwrap();
             assert!(m.contains("no longer used") && m.contains(&format!("[{s}] {k}")) && m.contains("line 7"), "{m}");
         }
@@ -864,7 +833,6 @@ mod tests {
         assert_eq!(cfg.identity.git_email, "ihsan@example.com");
         // the removed [extensions] and [env] sections are only warned about
         assert_eq!(cfg.network.tier2_network, "internet_only");
-        assert!(cfg.agents.hide_ai_traces);
 
         let rt = SandboxConfig::parse_toml(&cfg.to_toml()).expect("roundtrip");
         assert_eq!(cfg, rt);

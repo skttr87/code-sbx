@@ -12,7 +12,6 @@ use crate::download::{
 };
 use crate::reh_patch::{apply_reh_patches, verify_webview_pre_files};
 use crate::host::{ConsentMode, ensure_host_consent_and_register};
-use crate::seed::seed_all;
 use crate::{last_win32_error, to_wide};
 
 fn to_forward_slashes(p: &Path) -> String {
@@ -400,7 +399,7 @@ pub fn run_setup(
     let ac_sid = ensure_host_consent_and_register(dist_root, consent)?;
 
     // CRITICAL NTFS INHERITANCE ORDER:
-    // Stamp dist\tools\ (and dist\app\, dist\workspace\, dist\data\, dist\sandbox-data\)
+    // Stamp dist\tools\ (and dist\app\, dist\workspace\, dist\data\)
     // BEFORE extracting archives into dist\tools\.staging\ so every extracted file
     // inherits CodeSbx.Cmd: RX (OI|CI) automatically.
     stamp_dist_acls(dist_root, &ac_sid)?;
@@ -441,8 +440,8 @@ pub fn run_setup(
     SandboxConfig::ensure_default_config(&base_toml)
         .map_err(|e| format!("ensure_default_config failed: {e}"))?;
     let local_toml = dist_root.join("sandbox.local.toml");
-    let cfg = SandboxConfig::load_with_local_override(&base_toml, Some(&local_toml))?;
-    seed_all(dist_root, &cfg)?;
+    // a malformed sandbox.toml stops setup here
+    SandboxConfig::load_with_local_override(&base_toml, Some(&local_toml))?;
 
     let readme_dst = dist_root.join("README.md");
     if !readme_dst.exists() {

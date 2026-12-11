@@ -33,8 +33,6 @@ pub fn log_files(dist_root: &Path) -> Vec<LogEntry> {
         e(data.join(format!("{}.1", crate::open::NET_LOG_FILE)), "ide-net.log of the previous launch (or an older part)"),
         e(data.join(format!("{}.2", crate::open::NET_LOG_FILE)), "ide-net.log of the launch before that"),
         e(crate::host::host_changes_log_path(dist_root), "changes to Windows that cleanup-host can undo"),
-        e(data.join("boundary-audit.log"), "agent boundary hook events (also shown by `code-sbx audit`)"),
-        e(dist_root.join("sandbox-data").join("boundary-audit.log"), "agent boundary hook events"),
         e(mcp, "commands Antigravity's agent ran through sbx-shell"),
         e(PathBuf::from(mcp_old), "older part of mcp-shell.log"),
     ]
@@ -77,7 +75,6 @@ const HOLDS: &[&str] = &[
     "  decision and the transferred byte counts), link and paste requests (host name only), refused clipboard reads (the",
     "  way, the kind of frame and timing, never the clipboard content).",
     "host-changes.log: the AppContainer profile, window-station access entry and drive letter code-sbx set up.",
-    "boundary-audit.log: paths the agent boundary hook refused or warned about.",
     "data\\diagnose\\<time>\\: the extra logs of `code-sbx diagnose` (launch step timings, process start and exit with",
     "  image name and exit code but no command line, copies of security.log and ide-net.log lines, and net-broker.log:",
     "  one line per network broker decision with time, ALLOW/REFUSE/ERROR, host and port, never paths or addresses) and its",
@@ -180,7 +177,7 @@ mod tests {
         let r = render(&dir, false);
         assert!(r.contains("does not exist yet"), "{r}");
         assert!(!data.join(SECURITY_LOG_FILE).exists());
-        for name in ["security.log", "ide-net.log", "host-changes.log", "boundary-audit.log", "mcp-shell.log"] {
+        for name in ["security.log", "ide-net.log", "host-changes.log", "mcp-shell.log"] {
             assert!(r.contains(name), "{name}: {r}");
         }
         assert!(r.contains("never hold file contents") && r.contains("delete these files"), "{r}");

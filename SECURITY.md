@@ -68,7 +68,7 @@ The host changes of a session (the drive letter, its Explorer label and icon in 
 - **Agents.** Antigravity's built-in command runner does not work inside; its agent uses code-sbx's `sbx-shell` tool, which depends on Antigravity's current configuration files (a vendor update could change this).
 - **Tools with limits inside:** Git over SSH (use HTTPS), `git clone file:///X:/...`, `cmd /c <full path>.exe`, `where`, `dir` on `C:\Windows\...`, `tasklist` (use `Get-Process`); GUI programs are invisible; Java, MSBuild, Docker CLI and WSL are untested.
 - **The IDE window and code-sbx run on the host.** They handle data from the sandbox and are part of what you trust.
-- **What you allow.** Workspace trust, extensions you install, sign-ins you give the agents, and links you confirm are your decisions. The agent rules (`agent-rules.md`) and the boundary hook are guidance for the agents, not enforcement; the sandbox is the enforcement.
+- **What you allow.** Workspace trust, extensions you install, sign-ins you give the agents, and links you confirm are your decisions. Any rules code-sbx writes for the agents are guidance for them, not enforcement; the sandbox is the enforcement.
 - **Untested so far:** a standard (non-admin) user, long or non-ASCII install paths, ReFS, network drives, sleep/resume, high DPI, interaction with antivirus software, Windows 10.
 
 ---
@@ -99,7 +99,6 @@ An invalid value gives a warning and the default. The settings, warnings and a u
 | `data\security.log` (+ `.1`, 8 MiB each) | Watcher start/stop; system message boxes on your desktop (for a box blamed on a sandbox program: its name, process ID and up to 200 characters of the box text); hidden windows closed (program name, process ID, window class; never the title); repeat-offender actions; limit settings, warnings and usage (no program names). |
 | `data\ide-net.log` (+ `.1`, `.2`; diagnose runs only) | IDE window, bridge and tunnel decisions: method, host, port, path without query, byte counts; link and paste requests (host name only). Each diagnose launch starts a new file; the two previous diagnose launches are kept. A normal run writes no network log; an older `ide-net.log` is not touched. |
 | `data\host-changes.log` | The AppContainer profile, window-station access entry and drive letter code-sbx set up. |
-| `data\boundary-audit.log` | Paths the boundary hook refused or warned about (`code-sbx.exe audit`). |
 | `data\sandbox-home\code-sbx\mcp-shell.log` | Commands Antigravity's agent ran through `sbx-shell` (command text and folder cut at 300 characters, exit code, duration, output sizes; never the output). Programs inside can change this file. |
 
 The logs are not designed to hold file contents, command output, passwords, sign-in tokens, cookies, URL queries or request bodies. They can contain the text of a box (a message window of a program in the sandbox) and the image names of processes (for example `node.exe`), and the diagnose folder's raw logs are not redacted. Exception: `mcp-shell.log` keeps a command as the agent wrote it, so a secret typed into a command line ends up there. The logs stay on your PC; code-sbx sends them nowhere. You can delete them while code-sbx is closed.

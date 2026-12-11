@@ -183,8 +183,7 @@ Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and lin
 | `.\code-sbx.exe self-test` | Runs the checks that need no sandbox session (`--host` adds a reversible HKCU test). |
 | `.\code-sbx.exe self-test --isolation` | Starts a short sandbox session, runs the isolation and IDE checks, and prints a report. Exit code 0 means every item passed. |
 | `.\code-sbx.exe cleanup-host [--dry-run] [--profile] [--workspace <path>]` | Removes what a crashed session left behind (window-station access entry, stale drive letter and label). `--dry-run` only reports. `--profile` also removes the AppContainer profile and `host-changes.log`. Nothing is removed while a session runs. |
-| `.\code-sbx.exe logout [--host-credentials]` | Deletes a fixed list of sign-in files in the sandbox: the Claude and Gemini/Antigravity tokens and the IDE's stored state and secret files. Other tokens (for example gh, npm or Git credentials) stay. `--host-credentials` also lists your host Credential Manager entries for VSCodium, VS Code and Antigravity and asks for each one before deleting it. |
-| `.\code-sbx.exe audit [--clear]` | Prints (or clears) the boundary hook log. The agent rules and the boundary hook are guidance for the agents, not enforcement; the sandbox is the enforcement. |
+| `.\code-sbx.exe logout` | Deletes a fixed list of sign-in files in the sandbox: the Claude and Gemini/Antigravity tokens and the IDE's stored state and secret files. Other tokens (for example gh, npm or Git credentials) stay. code-sbx does not store sign-ins in your host Credential Manager, so `logout` does not touch it. |
 | `.\code-sbx.exe about` | Version, licence and disclaimer. |
 | `.\code-sbx.exe help` | All commands and options. |
 
@@ -230,7 +229,6 @@ All paths are inside the code-sbx folder:
 - the rest of `data\`: host-only files of code-sbx (logs, last workspace). Their permissions are set so that the sandbox cannot read them.
 - `tools\`: the installed components (read-only for the sandbox).
 - `.cache\`: the downloaded archives (kept, so setup can reinstall without downloading).
-- `sandbox-data\`: a folder the sandbox can write; holds the agent boundary hook log (`sandbox-data\boundary-audit.log`).
 - `branding\`: icon and brand files.
 - `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
 
@@ -240,7 +238,6 @@ Logs:
 - Network logs are written only in diagnose mode; a normal run writes none and keeps no network traffic record. An `ide-net.log` left by an older version is not touched.
 - `data\ide-net.log` (diagnose runs only): IDE network decisions; the two previous diagnose launches are kept as ide-net.log.1 and .2.
 - `data\host-changes.log`: the host changes code-sbx made.
-- `boundary-audit.log`: the agent boundary hook log, in `data\` and in `sandbox-data\`.
 - `data\sandbox-home\code-sbx\mcp-shell.log`: commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool.
 - Diagnose runs write their extra logs and report into `data\diagnose\<time>\`, including `net-broker.log` (one line per network broker decision: time, ALLOW or REFUSE (or ERROR and similar), host and port, the reason of a refusal; no paths, headers, bodies or resolved addresses). The newest 3 folders are kept, none older than 7 days; `report` writes `data\report-<time>.txt` (the newest 5 are kept).
 - The raw logs in a diagnose folder are not redacted; only its `report.txt` is. Host names stay in `report.txt`, including the refused ones from `net-broker.log`.

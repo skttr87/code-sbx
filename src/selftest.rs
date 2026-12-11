@@ -19,11 +19,8 @@ use crate::acl::{
     DirPolicy, apply_dir_policy, current_user_sid, validate_no_escaping_reparse_points,
 };
 use crate::appcontainer::{APPCONTAINER_NAME, OwnedSid, derive_appcontainer_sid};
-use crate::boundary::evaluate_hook_json;
 use crate::config::SandboxConfig;
 use crate::host::{ConsentMode, cleanup_host, ensure_host_consent_and_register};
-use crate::shim::{check_zero_ai_trace_git_guard, sync_git_info_exclude};
-use crate::venv::relocate_workspace_venvs;
 use crate::{OwnedHandle, format_win32_error, last_win32_error, to_wide};
 
 const LOAD_LIBRARY_AS_DATAFILE: u32 = 0x0000_0002;
@@ -197,11 +194,22 @@ fn check_1_pe_branding(dist_root: &Path) -> Result<String, String> {
     Ok("code-sbx.exe verified (Ihsan, Copyright 2026, OriginalFilename, longPathAware)".to_string())
 }
 
-fn check_4_junction_rejected(dist_root: &Path, ac_sid: &OwnedSid) -> Result<String, String> {
+/// A fresh folder below the host-only `data\` with a unique name (process ID and random part). It must not exist
+/// yet: `create_dir` fails when it does, and the check then refuses to run in it. Nothing the sandbox can write
+/// (`workspace\`, `data\sandbox-home`) is used for test folders.
+fn create_scratch_dir(dist_root: &Path) -> Result<PathBuf, String> {
+    let data = dist_root.join("data");
+    fs::create_dir_all(&data).map_err(|e| format!("create_dir_all(`{}`) failed: {e}", data.display()))?;
+    let name = format!("selftest-{}-{}", std::process::id(), crate::ide_server::random_hex(6)?);
+    let dir = data.join(name);
+    fs::create_dir(&dir).map_err(|e| format!("refusing to run: cannot create a fresh test folder `{}` ({e})", dir.display()))?;
+    Ok(dir)
+}
+
+fn check_2_junction_rejected(dist_root: &Path, scratch: &Path, ac_sid: &OwnedSid) -> Result<String, String> {
     let user_sid = current_user_sid()?;
     let outside_target = Path::new(r"C:\Windows\System32");
-    let ws_dir = dist_root.join("workspace");
-    let junc = ws_dir.join(".selftest_escape_junc");
+    let junc = scratch.join("escape-junc");
     let _junc_guard = TempJunctionGuard(junc.clone());
     if junc.exists() {
         let _ = fs::remove_dir(&junc);
@@ -221,14 +229,14 @@ fn check_4_junction_rejected(dist_root: &Path, ac_sid: &OwnedSid) -> Result<Stri
         return Err("failed to create test junction via mklink /J".to_string());
     }
 
-    if validate_no_escaping_reparse_points(&junc, &ws_dir).is_ok() {
+    if validate_no_escaping_reparse_points(&junc, scratch).is_ok() {
         return Err("validate_no_escaping_reparse_points accepted escaping junction".to_string());
     }
     if apply_dir_policy(&junc, dist_root, DirPolicy::Workspace, &user_sid, ac_sid).is_ok() {
         return Err("apply_dir_policy accepted escaping junction".to_string());
     }
 
-    Ok("Escaping workspace junction rejected by ACL stamper".to_string())
+    Ok("Escaping junction rejected by the link check and the ACL stamper".to_string())
 }
 
 fn check_dir_integrity_level(path: &Path, expected_low: bool) -> Result<(), String> {
@@ -329,103 +337,10 @@ fn check_dir_integrity_level(path: &Path, expected_low: bool) -> Result<(), Stri
     ))
 }
 
-fn check_5_integrity_labels(dist_root: &Path) -> Result<String, String> {
+fn check_3_integrity_labels(dist_root: &Path) -> Result<String, String> {
     check_dir_integrity_level(&dist_root.join("workspace"), true)?;
-    check_dir_integrity_level(&dist_root.join("sandbox-data"), true)?;
     check_dir_integrity_level(&dist_root.join("data"), false)?;
-    Ok("Low IL on workspace & sandbox-data; Medium IL on data".to_string())
-}
-
-fn check_11_space_path_and_relocate(dist_root: &Path) -> Result<String, String> {
-    let ws_dir = dist_root.join("workspace");
-    let space_dir = ws_dir.join("path with spaces");
-    let _space_guard = TempDirGuard(space_dir.clone());
-    let venv_dir = space_dir.join(".venv");
-    fs::create_dir_all(&venv_dir).map_err(|e| format!("create space venv failed: {e}"))?;
-    let cfg_path = venv_dir.join("pyvenv.cfg");
-    fs::write(
-        &cfg_path,
-        "home = C:\\OLD_PORTABLE\\tools\\python\ninclude-system-site-packages = false\nversion = 3.12.16\n",
-    )
-    .map_err(|e| format!("write pyvenv.cfg failed: {e}"))?;
-
-    let notes = relocate_workspace_venvs(dist_root)?;
-    let updated = fs::read_to_string(&cfg_path).map_err(|e| format!("read pyvenv.cfg: {e}"))?;
-    let expected_py = dist_root.join("tools").join("python");
-    if expected_py.join("python.exe").is_file()
-        && !updated.contains(&expected_py.to_string_lossy().to_string())
-    {
-        return Err(format!(
-            "pyvenv.cfg not relocated to `{}` (notes: {:?})",
-            expected_py.display(),
-            notes
-        ));
-    }
-
-    Ok("Space-in-path .venv relocation verified".to_string())
-}
-
-fn check_12_boundary_and_zero_ai_git(dist_root: &Path) -> Result<String, String> {
-    let ws_dir = dist_root.join("workspace");
-    let proj = ws_dir.join(".selftest_boundary");
-    let _proj_guard = TempDirGuard(proj.clone());
-    fs::create_dir_all(&proj).map_err(|e| format!("create boundary proj failed: {e}"))?;
-
-    let mut cfg = SandboxConfig::default();
-    cfg.agents.hide_ai_traces = true;
-
-    let inside_json = format!(
-        "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}}}}",
-        proj.join("main.rs").to_string_lossy().replace('\\', "\\\\")
-    );
-    if evaluate_hook_json(&inside_json, dist_root, &proj, &cfg).is_err() {
-        return Err("check-boundary blocked an inside-project path".to_string());
-    }
-
-    let audit_log = dist_root.join("data").join("boundary-audit.log");
-    let orig_audit = fs::read(&audit_log).ok();
-    let outside_path = dist_root.join(".selftest-mock-host").join("secret.txt");
-    let outside_json = format!(
-        "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}}}}",
-        outside_path.to_string_lossy().replace('\\', "\\\\")
-    );
-    let block_res = evaluate_hook_json(&outside_json, dist_root, &proj, &cfg);
-    let log_created = audit_log.is_file();
-    match orig_audit {
-        Some(bytes) => {
-            let _ = fs::write(&audit_log, bytes);
-        }
-        None => {
-            let _ = fs::remove_file(&audit_log);
-        }
-    }
-    if block_res.is_ok() {
-        return Err("check-boundary failed to block out-of-project path".to_string());
-    }
-    if !log_created {
-        return Err("boundary-audit.log was not created on blocked access".to_string());
-    }
-
-    // Zero-AI-Trace Git guard: .git\info\exclude + Co-Authored-By block
-    fs::create_dir_all(proj.join(".git").join("info"))
-        .map_err(|e| format!("create .git\\info failed: {e}"))?;
-    sync_git_info_exclude(&proj)?;
-    let exclude = fs::read_to_string(proj.join(".git").join("info").join("exclude"))
-        .map_err(|e| format!("read .git\\info\\exclude failed: {e}"))?;
-    if !exclude.contains("/CLAUDE.md") || !exclude.contains("/.claude/") {
-        return Err(".git\\info\\exclude missing AI trace patterns".to_string());
-    }
-    if proj.join(".gitignore").exists() {
-        return Err("AI trace patterns leaked into project .gitignore".to_string());
-    }
-
-    if check_zero_ai_trace_git_guard("git commit -m \"feat: x\n\nCo-Authored-By: Bot <b@x>\"")
-        .is_ok()
-    {
-        return Err("Co-Authored-By commit was not blocked".to_string());
-    }
-
-    Ok("Boundary hook (Allow/Block + audit log), .git\\info\\exclude, and Co-Authored-By guard verified".to_string())
+    Ok("Low IL on workspace; Medium IL on data".to_string())
 }
 
 fn credman_roundtrip_check() -> Result<String, String> {
@@ -566,12 +481,14 @@ pub fn host_free_summary() -> Vec<String> {
         .collect()
 }
 
-/// Run `code-sbx.exe self-test [--host]`. Default mode changes nothing on the host. The launch
+/// Run `code-sbx.exe self-test [--host]`. Default mode changes nothing outside the code-sbx folder: it never starts a
+/// program from, and never writes into, `workspace\`, `data\sandbox-home` or a project `.venv`; its one test folder
+/// lives in the host-only `data\` and is removed again. The launch
 /// self-test and the isolation report live in `self-test --isolation` (see `isolation.rs`).
 pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
     println!(
         "code-sbx self-test ({} mode) in `{}`",
-        if host_mode { "host" } else { "default (zero host changes)" },
+        if host_mode { "host" } else { "default (nothing outside this folder changes)" },
         dist_root.display()
     );
 
@@ -598,9 +515,8 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
         }
     };
 
-    let ws_dir = dist_root.join("workspace");
-    let _ = fs::create_dir_all(&ws_dir);
-    let _ = fs::create_dir_all(dist_root.join("sandbox-data").join("tmp"));
+    let scratch = create_scratch_dir(dist_root);
+    let _scratch_guard = scratch.as_ref().ok().cloned().map(TempDirGuard);
 
     let mut records: Vec<CheckRecord> = Vec::new();
     fn push_res(
@@ -626,17 +542,16 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
     }
 
     push_res(&mut records, 1, "PE branding & <longPathAware>", check_1_pe_branding(dist_root));
-    push_res(&mut records, 2, "Workspace escaping junction rejection", check_4_junction_rejected(dist_root, &ac_sid));
-    push_res(&mut records, 3, "Mandatory Integrity Labels (Low/Medium)", check_5_integrity_labels(dist_root));
-    push_res(&mut records, 4, ".venv relocation & space-in-path", check_11_space_path_and_relocate(dist_root));
-    push_res(&mut records, 5, "3-Layer Boundary & Zero-AI-Trace Git guard", check_12_boundary_and_zero_ai_git(dist_root));
-    push_res(&mut records, 6, "Job UI limits constant (0xFF)", check_ui_limits_constant());
-    push_res(&mut records, 7, "Raw hard-error mode constant (0x8002)", check_error_mode_constant());
-    push_res(&mut records, 8, "Sandbox environment has no C:\\Users path", check_env_has_no_users_path());
-    push_res(&mut records, 9, "Drive letter choice order", check_letter_choice_order());
+    let junction = scratch.clone().and_then(|dir| check_2_junction_rejected(dist_root, &dir, &ac_sid));
+    push_res(&mut records, 2, "Escaping junction rejection", junction);
+    push_res(&mut records, 3, "Mandatory Integrity Labels (Low/Medium)", check_3_integrity_labels(dist_root));
+    push_res(&mut records, 4, "Job UI limits constant (0xFF)", check_ui_limits_constant());
+    push_res(&mut records, 5, "Raw hard-error mode constant (0x8002)", check_error_mode_constant());
+    push_res(&mut records, 6, "Sandbox environment has no C:\\Users path", check_env_has_no_users_path());
+    push_res(&mut records, 7, "Drive letter choice order", check_letter_choice_order());
 
     if host_mode {
-        push_res(&mut records, 10, "Host CredMan reversible round-trip", credman_roundtrip_check());
+        push_res(&mut records, 8, "Host CredMan reversible round-trip", credman_roundtrip_check());
         let cleanup_res = cleanup_host(dist_root).and_then(|actions| {
             host_guard.active = false;
             // Verify zero lingering selftest cred
@@ -657,7 +572,7 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
             }
             Ok(format!("cleanup-host verified ({} actions)", actions.len()))
         });
-        push_res(&mut records, 11, "Host cleanup verification", cleanup_res);
+        push_res(&mut records, 9, "Host cleanup verification", cleanup_res);
     }
 
     let mut failed = 0usize;
@@ -692,5 +607,65 @@ mod tests {
         assert!(env.is_ok(), "{env:?}");
         let letters = check_letter_choice_order();
         assert!(letters.is_ok(), "{letters:?}");
+    }
+
+    /// A launcher like the ones `python -m venv` writes in the sandbox: a stub, the shebang line with the mapped
+    /// drive, and a ZIP tail.
+    fn fake_launcher() -> Vec<u8> {
+        let mut b = b"MZ-stub".to_vec();
+        b.extend_from_slice(b"#!X:\\proj\\.venv\\Scripts\\python.exe\r\n");
+        b.extend_from_slice(b"PK\x03\x04zip-data");
+        b.extend_from_slice(b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        b
+    }
+
+    #[test]
+    fn run_selftest_never_runs_or_changes_anything_below_workspace() {
+        let dist = crate::env_host_tests::project_tmp(&format!("selftest-ws-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dist);
+        let _g = crate::env_host_tests::TmpGuard(dist.clone());
+        let ws = dist.join("workspace");
+        let proj = ws.join("proj");
+        let spaced = ws.join("path with spaces");
+        let scripts = proj.join(".venv").join("Scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::create_dir_all(spaced.join(".venv")).unwrap();
+        fs::create_dir_all(dist.join("tools").join("python")).unwrap();
+        fs::write(dist.join("tools").join("python").join("python.exe"), b"x").unwrap();
+        // the planted program: the old relocation rewrote its shebang and then started it
+        let pip = scripts.join("pip.exe");
+        fs::write(&pip, fake_launcher()).unwrap();
+        let cfg = proj.join(".venv").join("pyvenv.cfg");
+        fs::write(&cfg, "home = C:\\OLD\\python\r\nversion = 3.12\r\n").unwrap();
+        let spaced_cfg = spaced.join(".venv").join("pyvenv.cfg");
+        fs::write(&spaced_cfg, "home = C:\\OLD\\python\r\n").unwrap();
+        let (pip_before, pip_time) = (fs::read(&pip).unwrap(), fs::metadata(&pip).unwrap().modified().unwrap());
+
+        run_selftest(&dist, false);
+
+        assert_eq!(fs::read(&pip).unwrap(), pip_before, "the launcher is not rewritten");
+        assert_eq!(fs::metadata(&pip).unwrap().modified().unwrap(), pip_time, "the launcher is not touched");
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "home = C:\\OLD\\python\r\nversion = 3.12\r\n");
+        assert_eq!(fs::read_to_string(&spaced_cfg).unwrap(), "home = C:\\OLD\\python\r\n");
+        assert!(!proj.join(".venv").join(".codesbx_needs_recreate").exists());
+        assert!(spaced.is_dir(), "a project folder named `path with spaces` survives the self-test");
+        let mut names: Vec<_> = fs::read_dir(&ws).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["path with spaces", "proj"], "no folder is added to or removed from workspace\\");
+        assert!(!dist.join("sandbox-data").exists(), "sandbox-data is not created any more");
+        let left: Vec<_> = fs::read_dir(dist.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "the test folder in data\\ is removed again: {left:?}");
+    }
+
+    #[test]
+    fn the_scratch_folder_is_fresh_and_unique() {
+        let dist = crate::env_host_tests::project_tmp(&format!("selftest-scratch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dist);
+        let _g = crate::env_host_tests::TmpGuard(dist.clone());
+        let a = create_scratch_dir(&dist).unwrap();
+        let b = create_scratch_dir(&dist).unwrap();
+        assert_ne!(a, b);
+        assert!(a.starts_with(dist.join("data")) && a.is_dir());
+        assert!(fs::create_dir(&a).is_err(), "an existing folder is never reused");
     }
 }
