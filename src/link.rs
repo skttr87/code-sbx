@@ -381,22 +381,14 @@ pub fn dispatch_by_exe_name() -> Option<i32> {
     }
 }
 
-/// Copy `src` to `<dist>\tools\link\{code-sbx-open.exe,rundll32.exe}` (skipped when size and time match).
+/// Copy `src` to `<dist>\tools\link\{code-sbx-open.exe,rundll32.exe}` (skipped when the bytes match, see `stage_copy`).
 /// `tools\` carries the sandbox RX grant; the new folder inherits it, the sandbox cannot write there.
 pub fn stage_link_tools(dist_root: &Path, src: &Path) -> Result<PathBuf, String> {
     let dir = dist_root.join("tools").join(LINK_TOOLS_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     for name in [BROWSER_EXE_NAME, SHIM_EXE_NAME, crate::pylauncher::PY_EXE_NAME] {
         let dst = dir.join(name);
-        let fresh = match (std::fs::metadata(src), std::fs::metadata(&dst)) {
-            (Ok(s), Ok(d)) => {
-                s.len() == d.len() && matches!((s.modified(), d.modified()), (Ok(a), Ok(b)) if b >= a)
-            }
-            _ => false,
-        };
-        if !fresh {
-            std::fs::copy(src, &dst).map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
-        }
+        crate::stage_copy(src, &dst)?;
     }
     Ok(dir)
 }
@@ -924,7 +916,7 @@ mod tests {
         let job = session.job.clone();
         let mut server = LinkServer::start(LinkServerOptions {
             ac_sid: session.ac_sid_string().unwrap(),
-            in_job: Arc::new(move |pid| job.live_pids().map_or(false, |v| v.contains(&pid))),
+            in_job: Arc::new(move |pid| job.live_pids().is_ok_and(|v| v.contains(&pid))),
             submit: recording_submit(&seen),
             log: log.clone(),
             ac_mask: None,
@@ -1025,7 +1017,7 @@ mod tests {
         let job3 = session.job.clone();
         let mut control = LinkServer::start(LinkServerOptions {
             ac_sid: session.ac_sid_string().unwrap(),
-            in_job: Arc::new(move |pid| job3.live_pids().map_or(false, |v| v.contains(&pid))),
+            in_job: Arc::new(move |pid| job3.live_pids().is_ok_and(|v| v.contains(&pid))),
             submit: recording_submit(&seen3),
             log: log.clone(),
             ac_mask: Some(0x0012_019F),

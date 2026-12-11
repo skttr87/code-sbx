@@ -98,6 +98,7 @@ impl Drop for SelftestCredGuard {
 enum CheckOutcome {
     Pass,
     Fail,
+    Skip,
 }
 
 struct CheckRecord {
@@ -158,8 +159,10 @@ fn read_pe_resource(exe_path: &Path, res_type: usize, res_id: usize) -> Result<V
 
 fn utf16le_bytes_to_lossy(bytes: &[u8]) -> String {
     let u16s: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     String::from_utf16_lossy(&u16s)
 }
@@ -206,6 +209,14 @@ fn create_scratch_dir(dist_root: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Start of the detail of a check that was not run (shown as SKIP, not counted as a failure).
+const SKIP_PREFIX: &str = "SKIPPED:";
+
+/// The first character of `p` that `cmd.exe` treats as an operator or expansion (`& ^ | < > % "`).
+fn cmd_metachar_in(p: &Path) -> Option<char> {
+    p.to_string_lossy().chars().find(|c| "&^|<>%\"".contains(*c))
+}
+
 fn check_2_junction_rejected(dist_root: &Path, scratch: &Path, ac_sid: &OwnedSid) -> Result<String, String> {
     let user_sid = current_user_sid()?;
     let outside_target = Path::new(r"C:\Windows\System32");
@@ -215,6 +226,11 @@ fn check_2_junction_rejected(dist_root: &Path, scratch: &Path, ac_sid: &OwnedSid
         let _ = fs::remove_dir(&junc);
     }
 
+    // the junction is made through `cmd /c mklink`: a path with cmd metacharacters would be interpreted by
+    // cmd, so the check is skipped (and says so) instead of running a path through the shell
+    if let Some(c) = cmd_metachar_in(&junc) {
+        return Ok(format!("{SKIP_PREFIX} the install path contains `{c}`, which cmd would interpret; junction check not run"));
+    }
     let status = std::process::Command::new(crate::system32_dir().join("cmd.exe"))
         .args([
             "/c",
@@ -447,7 +463,8 @@ fn check_letter_choice_order() -> Result<String, String> {
     use crate::drive::choose_letter;
     use std::collections::BTreeSet;
     let set = |s: &str| -> BTreeSet<char> { s.chars().collect() };
-    let cases: [(Option<char>, Option<char>, BTreeSet<char>, Result<char, ()>); 6] = [
+    type Case = (Option<char>, Option<char>, BTreeSet<char>, Result<char, ()>);
+    let cases: [Case; 6] = [
         (Some('M'), Some('X'), set(""), Ok('M')),
         (Some('M'), Some('X'), set("M"), Ok('X')),
         (None, Some('X'), set(""), Ok('X')),
@@ -529,7 +546,7 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
             Ok(detail) => records.push(CheckRecord {
                 id,
                 name,
-                outcome: CheckOutcome::Pass,
+                outcome: if detail.starts_with(SKIP_PREFIX) { CheckOutcome::Skip } else { CheckOutcome::Pass },
                 detail,
             }),
             Err(detail) => records.push(CheckRecord {
@@ -579,6 +596,7 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
     for r in &records {
         let tag = match r.outcome {
             CheckOutcome::Pass => "PASS",
+            CheckOutcome::Skip => "SKIP",
             CheckOutcome::Fail => {
                 failed += 1;
                 "FAIL"
@@ -598,6 +616,14 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmd_metacharacters_in_a_path_are_found() {
+        assert_eq!(cmd_metachar_in(Path::new(r"D:\a b\c")), None);
+        for (p, c) in [(r"D:\a&b", '&'), (r"D:\a^b", '^'), (r"D:\a|b", '|'), (r"D:\a%b", '%'), (r"D:\a<b", '<')] {
+            assert_eq!(cmd_metachar_in(Path::new(p)), Some(c));
+        }
+    }
 
     #[test]
     fn host_free_constant_checks_pass() {

@@ -348,7 +348,7 @@ pub fn heal_project_inheritance(project_dir: &Path, workspace_root: &Path) -> Re
                 &raw mut revision,
             )
         } != 0
-        && (control & SE_DACL_PROTECTED as u16) != 0
+        && (control & SE_DACL_PROTECTED) != 0
     {
         let rc_set = unsafe {
             SetSecurityInfo(
@@ -571,7 +571,7 @@ pub fn apply_dir_policy(
                 &raw mut revision,
             ) != 0
             {
-                dacl_protected = (control & SE_DACL_PROTECTED as u16) != 0;
+                dacl_protected = (control & SE_DACL_PROTECTED) != 0;
             }
         }
     }
@@ -745,7 +745,7 @@ const POLICY_DIRS: [&str; 3] = ["workspace", "tools", "data"];
 /// H4: the only dist-root items that get the host-only DACL (lower case): the exe, the config, the
 /// branding and download cache folders and the files the release package ships (scripts\package.py).
 /// Anything else in the root is left alone.
-const ROOT_ITEMS: [&str; 14] = [
+const ROOT_ITEMS: [&str; 13] = [
     "code-sbx.exe",
     "setup.bat",
     "diagnose.bat",
@@ -753,7 +753,6 @@ const ROOT_ITEMS: [&str; 14] = [
     "sandbox.local.toml",
     "branding",
     ".cache",
-    "agent-rules.md",
     "readme.md",
     "security.md",
     "contributing.md",
@@ -909,7 +908,7 @@ fn apply_host_only(target: &Path, canon_root: &str, sids: &[&OwnedSid; 3]) -> Re
         let protected = unsafe {
             windows_sys::Win32::Security::GetSecurityDescriptorControl(raw_sd, &raw mut control, &raw mut revision)
         } != 0
-            && (control & SE_DACL_PROTECTED as u16) != 0;
+            && (control & SE_DACL_PROTECTED) != 0;
         if protected && host_only_dacl_matches(existing, sids, inherit as u8) {
             return Ok(Stamp::Unchanged);
         }
@@ -945,7 +944,7 @@ fn apply_host_only(target: &Path, canon_root: &str, sids: &[&OwnedSid; 3]) -> Re
     let ok = unsafe {
         InitializeSecurityDescriptor(psd, 1) != 0
             && SetSecurityDescriptorDacl(psd, 1, new_dacl, 0) != 0
-            && SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED as u16, SE_DACL_PROTECTED as u16) != 0
+            && SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) != 0
             // no propagation to children (unlike SetSecurityInfo), so no link below can be followed
             && SetKernelObjectSecurity(handle.as_raw(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, psd) != 0
     };

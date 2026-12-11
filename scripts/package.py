@@ -44,7 +44,6 @@ DOC_FILES = [
     "LICENSE",
     "NOTICE",
     "THIRD_PARTY_NOTICES.txt",
-    "agent-rules.md",
     "sandbox.toml",
 ]
 REQUIRED_RELEASE_FILES = [
@@ -52,7 +51,6 @@ REQUIRED_RELEASE_FILES = [
     "setup.bat",
     "diagnose.bat",
     "sandbox.toml",
-    "agent-rules.md",
     "branding/brand.toml",
     "branding/icon.ico",
     "branding/icon.svg",
@@ -178,7 +176,6 @@ def stage_clean_release(repo_root: Path, stage_dir: Path) -> None:
         shutil.copy2(src, stage_dir / exe)
 
     shutil.copy2(repo_root / "assets" / "sandbox.toml", stage_dir / "sandbox.toml")
-    shutil.copy2(repo_root / "assets" / "agent-rules.md", stage_dir / "agent-rules.md")
     shutil.copy2(repo_root / "assets" / "README.md", stage_dir / "README.md")
     shutil.copy2(repo_root / "assets" / "setup.bat", stage_dir / "setup.bat")
     shutil.copy2(repo_root / "assets" / "diagnose.bat", stage_dir / "diagnose.bat")

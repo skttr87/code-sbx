@@ -75,10 +75,11 @@ pub fn log_host(url: &str) -> String {
 /// URL; never a path, query or content.
 pub fn download_log_host(url: &str) -> String {
     let l = url.trim_start();
-    if l.len() >= 5 && l[..5].eq_ignore_ascii_case("data:") {
+    // `get` returns None inside a multi-byte character instead of panicking
+    if l.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         return "(data)".into();
     }
-    if l.len() >= 5 && l[..5].eq_ignore_ascii_case("blob:") {
+    if l.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:")) {
         return log_host(&l[5..]);
     }
     log_host(l)
@@ -595,6 +596,8 @@ mod tests {
         assert_eq!(download_log_host("blob:https://abcdef0123456789.vscode-cdn.net/x"), "<uuid>.vscode-cdn.net");
         assert_eq!(download_log_host("https://example.com/a/b.zip?token=secret"), "example.com");
         assert_eq!(download_log_host("file:///c:/x"), "(not http)");
+        // byte 5 inside a multi-byte character: no panic
+        let _ = download_log_host("abc\u{e9}\u{e9}x");
     }
 
     #[test]

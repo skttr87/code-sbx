@@ -51,8 +51,10 @@ fn reg_string(name: &str) -> Option<String> {
     let mut buf = [0u8; 256];
     let len = reg_value(name, RRF_RT_REG_SZ, &mut buf)? as usize;
     let wide: Vec<u16> = buf[..len.min(buf.len())]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .take_while(|c| *c != 0)
         .collect();
     Some(String::from_utf16_lossy(&wide))

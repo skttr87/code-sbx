@@ -297,7 +297,7 @@ pub fn parse_snapshot(buf: &[u8], base: u64, keep: &dyn Fn(u32, &str) -> bool) -
             .and_then(|o| usize::try_from(o).ok())
             .and_then(|o| o.checked_add(name_len).and_then(|e| buf.get(o..e)))
             .map(|s| {
-                let w: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let w: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
                 String::from_utf16_lossy(&w)
             })
             .unwrap_or_default();

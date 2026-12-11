@@ -89,7 +89,7 @@ pub trait Actions: Send + Sync {
 
 pub struct RealActions {
     job: Arc<SandboxJob>,
-    notice: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    notice: Option<crate::warn::NoticeFn>,
 }
 
 impl Actions for RealActions {
@@ -154,7 +154,7 @@ pub struct Offenders {
 
 impl Offenders {
     /// Real use. `notice` shows a text in the IDE banner (`Warnings::notice_fn`).
-    pub fn new(enabled: bool, job: Arc<SandboxJob>, notice: Option<Arc<dyn Fn(&str) + Send + Sync>>) -> Arc<Offenders> {
+    pub fn new(enabled: bool, job: Arc<SandboxJob>, notice: Option<crate::warn::NoticeFn>) -> Arc<Offenders> {
         Offenders::with_actions(enabled, Box::new(RealActions { job, notice }))
     }
 

@@ -254,7 +254,7 @@ pub fn redact(text: &str, id: &Identity) -> String {
     let mut paths = id.paths.clone();
     paths.sort_by_key(|(p, _)| std::cmp::Reverse(p.chars().count()));
     for (p, ph) in &paths {
-        rules.push(Rule { needle: p.chars().collect(), with: *ph, word: false, slash: true });
+        rules.push(Rule { needle: p.chars().collect(), with: ph, word: false, slash: true });
     }
     let mut accounts = id.accounts.clone();
     accounts.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));

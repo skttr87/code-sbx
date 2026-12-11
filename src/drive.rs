@@ -451,7 +451,7 @@ fn normalize_workspace(workspace: &Path) -> Result<PathBuf, String> {
 
 // ---------------------------------------------------------------- guard
 
-/// Mapped workspace drive + Explorer label. Both are removed on drop (also on panic).
+/// Mapped workspace drive + Explorer label. Both are removed on drop (error path; a panic aborts, the next launch or `cleanup-host` repairs).
 #[derive(Debug)]
 pub struct DriveGuard {
     letter: char,

@@ -598,7 +598,7 @@ pub fn spawn_restricted_in_appcontainer(
         lpSecurityDescriptor: h.0,
         bInheritHandle: 0,
     });
-    let sa_ptr = sd_sa.as_ref().map_or(null(), |s| std::ptr::from_ref(s));
+    let sa_ptr = sd_sa.as_ref().map_or(null(), std::ptr::from_ref);
     let ok = unsafe {
         CreateProcessAsUserW(
             token.as_raw(),

@@ -65,7 +65,7 @@ fn commit_id(manifest_dir: &std::path::Path) -> String {
     }
     std::fs::read_to_string(git.join("packed-refs"))
         .ok()
-        .and_then(|p| p.lines().find_map(|l| l.strip_suffix(r).map(|id| short(id))))
+        .and_then(|p| p.lines().find_map(|l| l.strip_suffix(r).map(short)))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into())
 }

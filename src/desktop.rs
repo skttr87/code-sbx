@@ -3,8 +3,8 @@
 //! The sandbox AppContainer needs two things on the session's `Service-0x0-<luid>$` station:
 //! one distinct allow ACE `(A;;0x20002;;;<UserSID>)` (H19) and its own desktop `code-sbx-<hex>`.
 //! Before the ACE is added, the station's full SDDL and raw DACL bytes are saved in memory and in
-//! per-station crash files (`data\host-state\h19-<station>.sddl` / `.dacl.bin`). Teardown (also on
-//! panic) closes the desktop, removes the ACE only when no `code-sbx-*` desktop remains, verifies
+//! per-station crash files (`data\host-state\h19-<station>.sddl` / `.dacl.bin`). Teardown (on drop,
+//! error path; a panic aborts, the next launch or `cleanup-host` repairs) closes the desktop, removes the ACE only when no `code-sbx-*` desktop remains, verifies
 //! the station is byte-identical to the snapshot and only then deletes the crash files.
 //! Only this station's DACL is ever written; WinSta0 is never touched.
 
@@ -406,7 +406,7 @@ impl Station {
             ));
         }
         // the open succeeded with WRITE_DAC in the access mask
-        debug_assert!(STATION_ACCESS & WRITE_DAC != 0);
+        const _: () = assert!(STATION_ACCESS & WRITE_DAC != 0);
         Ok(Some(Self { handle: h, name: name.clone(), created: false }))
     }
 
@@ -561,7 +561,7 @@ pub fn recover(dist_root: &Path) -> Result<String, String> {
     recover_locked(dist_root, &station)
 }
 
-/// Holds the H19 ACE on one station. Dropping it (also on panic) runs the release.
+/// Holds the H19 ACE on one station. Dropping it (error path; a panic aborts, the next launch or `cleanup-host` repairs) runs the release.
 pub struct AceGuard {
     station: Station,
     snapshot: Snapshot,
@@ -711,20 +711,8 @@ fn switched<T>(station: HWINSTA, f: impl FnOnce() -> T) -> Result<T, String> {
     if problems.is_empty() { Ok(r) } else { Err(problems.join("; ")) }
 }
 
-fn random_hex() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    format!("{:012x}", h.finish() & 0xFFFF_FFFF_FFFF)
-}
-
 /// The sandbox desktop `code-sbx-<hex>` inside the H19-prepared station. Dropping it closes the
-/// desktop first, then releases the ACE (also on panic).
+/// desktop first, then releases the ACE (error path; a panic aborts, the next launch or `cleanup-host` repairs).
 pub struct SandboxDesktop {
     desktop: HDESK,
     pub station_name: String,
@@ -737,7 +725,7 @@ impl SandboxDesktop {
     /// AppContainer SID (exactly 0x83). No mandatory label (S25 design).
     pub fn create(dist_root: &Path, ac_sid: &OwnedSid) -> Result<Self, String> {
         let guard = AceGuard::attach(dist_root)?;
-        let desktop_name = format!("{DESKTOP_PREFIX}{}", random_hex());
+        let desktop_name = format!("{DESKTOP_PREFIX}{}", crate::ide_server::random_hex(6)?);
         let user = token_user_sid(open_own_token(TOKEN_QUERY)?.as_raw())?;
         let sddl = to_wide(&format!(
             "D:P(A;;0x000F01FF;;;{user})(A;;0x{APPCONTAINER_DESKTOP_MASK:X};;;{})",

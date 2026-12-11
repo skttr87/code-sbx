@@ -3,8 +3,9 @@
 //! Setup order: recovery (H19 station, stale drive/label) -> profile (H1) and grants -> workspace
 //! drive + label (H16/H20) -> station/H19 + our desktop (H17/H19) -> job -> launch self-test ->
 //! the user's process. Every stage that changes the host registers its undo step on an
-//! [`UndoStack`]; the stack runs in reverse order on `teardown()`, on drop (error, panic unwind)
-//! and failures are reported, never swallowed. The launch self-test fails closed: any deviation
+//! [`UndoStack`]; the stack runs in reverse order on `teardown()`, on drop (error path;
+//! a panic aborts the release build, the next launch or `cleanup-host` repairs) and failures are
+//! reported, never swallowed. The launch self-test fails closed: any deviation
 //! stops the launch before the first user process.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,6 +50,8 @@ use crate::{OwnedHandle, join_win32_args, last_win32_error, to_wide};
 pub const PROBE_EXE_NAME: &str = "code-sbx-probe.exe";
 const PROBE_TIMEOUT_SECS: u64 = 30;
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
+/// Most output of the launch probe that is kept (more is read and dropped).
+const PROBE_OUTPUT_CAP: usize = 1024 * 1024;
 
 // ------------------------------------------------------------------ session lock
 
@@ -214,6 +217,15 @@ unsafe extern "system" fn on_ctrl(kind: u32) -> i32 {
     TRUE
 }
 
+/// End of the Windows session (WM_ENDSESSION): end the sandbox job now. The UI thread cannot run the
+/// rest of the teardown inside the message handler, so the next launch or `cleanup-host` repairs the
+/// drive label.
+pub fn terminate_job_for_end_of_session(job: usize) {
+    if job != 0 {
+        unsafe { TerminateJobObject(job as HANDLE, 1) };
+    }
+}
+
 fn install_ctrl_handler(job: HANDLE) {
     CTRL_DONE.store(false, Ordering::SeqCst);
     CTRL_JOB.store(job as usize, Ordering::SeqCst);
@@ -242,7 +254,7 @@ fn terminate_and_drain(job: &SandboxJob) -> Result<String, String> {
     }
 }
 
-/// Copy the running exe to `tools\code-sbx-probe.exe` (skipped when size and time already match).
+/// Copy the running exe to `tools\code-sbx-probe.exe` (skipped when the bytes already match, see `stage_copy`).
 /// `tools\` carries the sandbox RX grant, so the probe needs no extra grant anywhere.
 fn stage_probe(dist_root: &Path, src: Option<&Path>) -> Result<PathBuf, String> {
     let src = match src {
@@ -252,17 +264,7 @@ fn stage_probe(dist_root: &Path, src: Option<&Path>) -> Result<PathBuf, String> 
     let dir = dist_root.join("tools");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let dst = dir.join(PROBE_EXE_NAME);
-    let fresh = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
-        (Ok(s), Ok(d)) => {
-            s.len() == d.len()
-                && matches!((s.modified(), d.modified()), (Ok(a), Ok(b)) if b >= a)
-        }
-        _ => false,
-    };
-    if !fresh {
-        std::fs::copy(&src, &dst)
-            .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
-    }
+    crate::stage_copy(&src, &dst)?;
     Ok(dst)
 }
 
@@ -388,6 +390,11 @@ fn run_captured(
     let mut buf = [0u8; 4096];
     let mut exited = false;
     loop {
+        // the deadline counts on every iteration, also while output keeps flowing
+        if !exited && Instant::now() > deadline {
+            let _ = job.terminate(1);
+            return Err(format!("`{cmdline}` did not finish within {secs} s"));
+        }
         let mut avail = 0u32;
         let ok = unsafe {
             PeekNamedPipe(out_r.as_raw(), null_mut(), 0, null_mut(), &raw mut avail, null_mut())
@@ -400,7 +407,9 @@ fn run_captured(
             if rok == 0 || n == 0 {
                 break;
             }
-            data.extend_from_slice(&buf[..n as usize]);
+            // collection stops at the cap, the pipe is still drained
+            let room = PROBE_OUTPUT_CAP.saturating_sub(data.len());
+            data.extend_from_slice(&buf[..(n as usize).min(room)]);
             continue;
         }
         if exited {
@@ -408,11 +417,6 @@ fn run_captured(
         }
         if unsafe { WaitForSingleObject(child.process.as_raw(), 20) } == 0 {
             exited = true;
-            continue;
-        }
-        if Instant::now() > deadline {
-            let _ = job.terminate(1);
-            return Err(format!("`{cmdline}` did not finish within {secs} s"));
         }
     }
     let mut code = 0u32;
@@ -1184,7 +1188,9 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    fn recorder() -> (Rc<RefCell<Vec<String>>>, impl Fn(&str, bool) -> UndoFn) {
+    type StepLog = Rc<RefCell<Vec<String>>>;
+
+    fn recorder() -> (StepLog, impl Fn(&str, bool) -> UndoFn) {
         let log = Rc::new(RefCell::new(Vec::new()));
         let l2 = Rc::clone(&log);
         let make = move |name: &str, fail: bool| -> UndoFn {
@@ -1643,7 +1649,8 @@ mod host_tests {
                     drop(c); // KillOnDrop ends exactly this child
                 }
             }
-            for mode in ["write-user32"] {
+            {
+                let mode = "write-user32";
                 assert!(crate::clipboard::testing::set_text(&canary));
                 run(&session, mode);
                 let now = crate::clipboard::testing::get_text();

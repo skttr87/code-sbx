@@ -101,49 +101,6 @@ pub fn notify_error(text: &str) {
     }
 }
 
-#[cfg(test)]
-mod detach_tests {
-    use super::*;
-
-    fn s(v: &[&str]) -> Vec<String> {
-        v.iter().map(|a| a.to_string()).collect()
-    }
-
-    #[test]
-    fn only_open_with_a_console_of_its_own_is_detached() {
-        // double-click: no arguments, or open
-        assert!(should_detach(1, false, &s(&[])));
-        assert!(should_detach(1, false, &s(&["open", "proj"])));
-        assert!(should_detach(1, false, &s(&["diagnose"])));
-        assert!(!should_detach(2, false, &s(&["diagnose"])));
-        assert!(!should_detach(1, true, &s(&["diagnose"])));
-        assert!(should_detach(1, false, &s(&["--accept-host-changes"])));
-        // terminal (shared console), no console at all, or already the detached instance
-        assert!(!should_detach(2, false, &s(&[])));
-        assert!(!should_detach(3, false, &s(&["open"])));
-        assert!(!should_detach(0, false, &s(&[])));
-        assert!(!should_detach(1, true, &s(&[])));
-        // CLI commands are never detached
-        for c in ["setup", "shell", "log", "self-test", "cleanup-host", "logout", "about", "help", "--version", "report"] {
-            assert!(!should_detach(1, false, &s(&[c])), "{c}");
-        }
-    }
-
-    #[test]
-    fn the_marker_is_added_on_relaunch_and_stripped_again() {
-        let orig = s(&["code-sbx.exe", "open", "my proj"]);
-        let rel = detached_relaunch_args(&orig[1..]);
-        assert_eq!(rel, s(&["open", "my proj", DETACHED_ARG]));
-        let mut args = vec![orig[0].clone()];
-        args.extend(rel);
-        assert!(strip_detached_marker(&mut args));
-        assert_eq!(args, orig);
-        assert!(!strip_detached_marker(&mut args));
-        // stripped, the argument list is a valid open command again
-        assert!(crate::open::is_open_command(&args[1..]));
-    }
-}
-
 fn prompt_user_consent() -> Result<bool, String> {
     let msg = "code-sbx needs to register a per-user Windows AppContainer profile \
                ('CodeSbx.Cmd') in HKCU (no Administrator rights required) and record it in \
@@ -244,7 +201,8 @@ pub fn cleanup_host(dist_root: &Path) -> Result<Vec<String>, String> {
                 continue;
             }
             let parts: Vec<&str> = trimmed.split('|').collect();
-            if parts.len() >= 2 && parts[0] == "APPCONTAINER_PROFILE" && parts[1] == APPCONTAINER_NAME {
+            // several matching lines delete the profile once
+            if !deleted_profile && parts.len() >= 2 && parts[0] == "APPCONTAINER_PROFILE" && parts[1] == APPCONTAINER_NAME {
                 let removed = delete_appcontainer_profile()?;
                 deleted_profile = true;
                 if removed {
@@ -267,4 +225,47 @@ pub fn cleanup_host(dist_root: &Path) -> Result<Vec<String>, String> {
     }
 
     Ok(actions)
+}
+
+#[cfg(test)]
+mod detach_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn only_open_with_a_console_of_its_own_is_detached() {
+        // double-click: no arguments, or open
+        assert!(should_detach(1, false, &s(&[])));
+        assert!(should_detach(1, false, &s(&["open", "proj"])));
+        assert!(should_detach(1, false, &s(&["diagnose"])));
+        assert!(!should_detach(2, false, &s(&["diagnose"])));
+        assert!(!should_detach(1, true, &s(&["diagnose"])));
+        assert!(should_detach(1, false, &s(&["--accept-host-changes"])));
+        // terminal (shared console), no console at all, or already the detached instance
+        assert!(!should_detach(2, false, &s(&[])));
+        assert!(!should_detach(3, false, &s(&["open"])));
+        assert!(!should_detach(0, false, &s(&[])));
+        assert!(!should_detach(1, true, &s(&[])));
+        // CLI commands are never detached
+        for c in ["setup", "shell", "log", "self-test", "cleanup-host", "logout", "about", "help", "--version", "report"] {
+            assert!(!should_detach(1, false, &s(&[c])), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_marker_is_added_on_relaunch_and_stripped_again() {
+        let orig = s(&["code-sbx.exe", "open", "my proj"]);
+        let rel = detached_relaunch_args(&orig[1..]);
+        assert_eq!(rel, s(&["open", "my proj", DETACHED_ARG]));
+        let mut args = vec![orig[0].clone()];
+        args.extend(rel);
+        assert!(strip_detached_marker(&mut args));
+        assert_eq!(args, orig);
+        assert!(!strip_detached_marker(&mut args));
+        // stripped, the argument list is a valid open command again
+        assert!(crate::open::is_open_command(&args[1..]));
+    }
 }

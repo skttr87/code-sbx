@@ -333,7 +333,7 @@ fn step_links(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
     let control = c.control.clone();
     let mut server = LinkServer::start(LinkServerOptions {
         ac_sid: c.session.ac_sid_string()?,
-        in_job: Arc::new(move |pid| job.live_pids().map_or(false, |v| v.contains(&pid))),
+        in_job: Arc::new(move |pid| job.live_pids().is_ok_and(|v| v.contains(&pid))),
         submit: Arc::new(move |link| control.submit_link(link, LinkSource::Program)),
         log: c.log.clone(),
         #[cfg(test)]
@@ -438,6 +438,10 @@ fn step_window(c: &mut Flow<'_>, _undo: &mut UndoStack) -> Result<(), String> {
             }
         }));
     }
+    // logoff / shutdown / restart: the folder is flushed by the window, then the sandbox job ends (the
+    // host changes undone by the normal teardown are repaired by the next launch or `cleanup-host`)
+    let job = c.session.job.handle() as usize;
+    opts.on_end_session = Some(Arc::new(move || crate::session::terminate_job_for_end_of_session(job)));
     #[cfg(test)]
     {
         opts.auto_answer = c.probe.auto_answer;

@@ -142,6 +142,16 @@ fn main() {
         std::process::exit(2);
     }
     let dist_root = resolve_dist_root();
+    // release builds abort on a panic: leave one line (location only) in data\security.log first
+    {
+        let log_path = dist_root.join("data").join(code_sbx::watcher::SECURITY_LOG_FILE);
+        std::panic::set_hook(Box::new(move |info| {
+            let at = info.location().map_or_else(|| "unknown location".to_string(), |l| format!("{}:{}", l.file(), l.line()));
+            let log = code_sbx::netutil::NetLog::with_cap(Some(&log_path), code_sbx::netutil::SECURITY_LOG_CAP);
+            log.log(&format!("{} panic at {at}; the next launch or cleanup-host repairs host changes", code_sbx::netutil::local_stamp()));
+            eprintln!("code-sbx: internal error at {at}");
+        }));
+    }
 
     // double-click / shortcut start (the console is ours alone): run again without a console so only the
     // IDE window shows; if that fails, carry on here with the console

@@ -188,7 +188,29 @@ fn parse_json_string_at(input: &str, start_quote: usize) -> Result<(String, usiz
                         hex.push(h);
                     }
                     if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                        if let Some(c) = char::from_u32(code) {
+                        if (0xD800..0xDC00).contains(&code) {
+                            // a high surrogate pairs with an immediately following `\uDC00..\uDFFF`
+                            let mut ahead = chars.clone();
+                            let low = (|| {
+                                if ahead.next()?.1 != '\\' || ahead.next()?.1 != 'u' {
+                                    return None;
+                                }
+                                let mut h = String::with_capacity(4);
+                                for _ in 0..4 {
+                                    h.push(ahead.next()?.1);
+                                }
+                                u32::from_str_radix(&h, 16).ok().filter(|l| (0xDC00..0xE000).contains(l))
+                            })();
+                            match low {
+                                Some(lo) => {
+                                    chars = ahead;
+                                    out.push(char::from_u32(0x10000 + ((code - 0xD800) << 10) + (lo - 0xDC00)).unwrap_or('\u{FFFD}'));
+                                }
+                                None => out.push('\u{FFFD}'),
+                            }
+                        } else if (0xDC00..0xE000).contains(&code) {
+                            out.push('\u{FFFD}');
+                        } else if let Some(c) = char::from_u32(code) {
                             out.push(c);
                         }
                     }
@@ -240,9 +262,10 @@ struct TopLevelSpan {
     entry_end_byte: usize,
 }
 
-fn scan_top_level_object(
-    tokens: &[Token],
-) -> Result<(Vec<TopLevelSpan>, usize, Option<&Token>, bool), String> {
+/// Result of [`scan_top_level_object`]: spans, end index, the last token and a flag.
+type TopLevelScan<'a> = (Vec<TopLevelSpan>, usize, Option<&'a Token>, bool);
+
+fn scan_top_level_object(tokens: &[Token]) -> Result<TopLevelScan<'_>, String> {
     if tokens.is_empty() || tokens[0].kind != TokKind::LBrace {
         return Err("JSONC root must be an object `{ ... }`".to_string());
     }
@@ -452,6 +475,17 @@ pub fn extract_field_slice<'a>(json_str: &'a str, key: &str) -> Option<&'a str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surrogate_pairs_combine_and_lone_surrogates_become_fffd() {
+        let s = |t: &str| parse_json_string_at(t, 0).unwrap().0;
+        assert_eq!(s(r#""a😀b""#), "a\u{1F600}b");
+        assert_eq!(s(r#""😀""#), "\u{1F600}");
+        assert_eq!(s(r#""\uD83Dx""#), "\u{FFFD}x");
+        assert_eq!(s(r#""\uDE00""#), "\u{FFFD}");
+        assert_eq!(s(r#""\uD83DA""#), "\u{FFFD}A");
+        assert_eq!(s(r#""é""#), "\u{e9}");
+    }
 
     #[test]
     fn removes_one_string_member_and_keeps_everything_else() {

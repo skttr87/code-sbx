@@ -440,11 +440,29 @@ impl Acceptor {
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, live, handler) = (stop.clone(), Arc::new(AtomicUsize::new(0)), Arc::new(handler));
         let thread = std::thread::spawn(move || {
+            // a persistent accept error (out of handles) must not spin a core: back off 10 ms .. 500 ms,
+            // and say so at most once a minute
+            let mut backoff = Duration::from_millis(10);
+            let mut last_log: Option<Instant> = None;
             for (id, conn) in listener.incoming().enumerate() {
                 if stop2.load(Ordering::SeqCst) {
                     break;
                 }
-                let Ok(mut tcp) = conn else { continue };
+                let mut tcp = match conn {
+                    Ok(t) => {
+                        backoff = Duration::from_millis(10);
+                        t
+                    }
+                    Err(e) => {
+                        if last_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                            last_log = Some(Instant::now());
+                            eprintln!("code-sbx {who}: accept failed: {e}");
+                        }
+                        std::thread::sleep(backoff);
+                        backoff = (backoff * 2).min(Duration::from_millis(500));
+                        continue;
+                    }
+                };
                 if !matches!(tcp.peer_addr(), Ok(a) if a.ip() == Ipv4Addr::LOCALHOST) {
                     continue;
                 }
@@ -454,10 +472,19 @@ impl Acceptor {
                 }
                 live.fetch_add(1, Ordering::SeqCst);
                 let (h, n) = (handler.clone(), live.clone());
-                std::thread::spawn(move || {
+                // Windows may refuse a thread: answer 503 on a spare handle and undo the counter
+                let mut spare = tcp.try_clone().ok();
+                let n2 = n.clone();
+                let spawned = std::thread::Builder::new().spawn(move || {
                     h(tcp, id);
                     n.fetch_sub(1, Ordering::SeqCst);
                 });
+                if spawned.is_err() {
+                    n2.fetch_sub(1, Ordering::SeqCst);
+                    if let Some(s) = spare.as_mut() {
+                        deny(s, 503, who);
+                    }
+                }
             }
         });
         Self { port, stop, thread: Some(thread) }

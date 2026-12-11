@@ -361,7 +361,21 @@ pub struct WindowOptions {
     /// letter of the workspace drive (the IDE page URL names its paths with it)
     pub folder_letter: char,
     /// called (window thread) when the folder the IDE page has open changes; it only stores it
-    pub on_folder: Option<Arc<dyn Fn(&Target) + Send + Sync>>,
+    pub on_folder: Option<FolderFn>,
+    /// called (window thread) on WM_ENDSESSION (logoff, shutdown, restart) after the last folder was
+    /// flushed; it must return within about 3 s
+    pub on_end_session: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Stores the folder the IDE page has open (called on the window thread).
+pub type FolderFn = Arc<dyn Fn(&Target) + Send + Sync>;
+
+/// WM_ENDSESSION with `wParam` TRUE: the last folder is written first, then the session is signalled.
+fn end_session_steps(flush: impl FnOnce(), signal: Option<Arc<dyn Fn() + Send + Sync>>) {
+    flush();
+    if let Some(f) = signal {
+        f();
+    }
 }
 
 /// The window title; diagnose mode adds a suffix so the user can see it.
@@ -403,6 +417,7 @@ pub fn ide_window_options(
 
 /// Same as [`ide_window_options`] from plain values (the `open` flow keeps the components inside its
 /// undo stack): opens the IDE at the drive root, `?folder=/<letter>:/`.
+#[allow(clippy::too_many_arguments)]
 pub fn ide_window_options_for(
     drive_root: &str,
     token: &str,
@@ -432,6 +447,7 @@ pub fn ide_window_options_for(
         diagnose: false,
         folder_letter: letter,
         on_folder: None,
+        on_end_session: None,
     }
 }
 
@@ -753,7 +769,8 @@ struct Ctx {
     /// rate limit and coalescing of theme messages
     theme_gate: ThemeGate,
     folder_letter: char,
-    on_folder: Option<Arc<dyn Fn(&Target) + Send + Sync>>,
+    on_folder: Option<FolderFn>,
+    on_end_session: Option<Arc<dyn Fn() + Send + Sync>>,
     folder_gate: FolderGate,
 }
 
@@ -876,9 +893,10 @@ unsafe fn on_controller(hr: usize, controller: Ptr) {
         }
         let w: &WebViewVtbl = vt(webview);
         type Add = unsafe extern "system" fn(Ptr, Ptr, *mut i64) -> HRESULT;
+        type Guard = (&'static str, Add, GUID, unsafe fn(usize, Ptr));
         // every guard is in place before the first navigation; otherwise nothing is loaded
         #[allow(unused_mut)]
-        let mut guards: Vec<(&str, Add, GUID, unsafe fn(usize, Ptr))> = vec![
+        let mut guards: Vec<Guard> = vec![
             ("NavigationCompleted", w.add_navigation_completed, IID_NAV_DONE, on_navigation_completed),
             ("NavigationStarting", w.add_navigation_starting, IID_NAV_STARTING, on_navigation_starting),
             ("FrameNavigationStarting", slot::<Add>(webview, 17), IID_NAV_STARTING, on_frame_navigation_starting),
@@ -1327,7 +1345,7 @@ unsafe fn log_clip_blocked(source: &str, path: &str) {
     unsafe {
         let n = CLIP_BLOCKED.get() + 1;
         CLIP_BLOCKED.set(n);
-        if n > 30 && n % 20 != 0 {
+        if n > 30 && !n.is_multiple_of(20) {
             return;
         }
         let top = {
@@ -1803,7 +1821,7 @@ unsafe fn on_frame_navigation_starting(_sender: usize, args: Ptr) {
         let url = take_string(args, a.get_uri);
         let n = FRAME_NAVS.get() + 1;
         FRAME_NAVS.set(n);
-        if n <= 10 || n % 25 == 0 {
+        if n <= 10 || n.is_multiple_of(25) {
             wlog(&format!("frame navigation #{n}: host={} at={}", log_host(&url), diag_stamp()));
         }
     }
@@ -2066,7 +2084,7 @@ unsafe fn fit() {
         if !controller.is_null() {
             let n = FITS.get() + 1;
             FITS.set(n);
-            if n <= 5 || n % 50 == 0 {
+            if n <= 5 || n.is_multiple_of(50) {
                 wlog(&format!("window resize/fit #{n} at={}", diag_stamp()));
             }
             let mut r: RECT = zeroed();
@@ -2139,6 +2157,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if !webview.is_null() {
                         (vt::<WebViewVtbl>(webview).execute_script)(webview, to_wide(&js).as_ptr(), null_mut());
                     }
+                }
+                return 0;
+            }
+            // never blocks the shutdown
+            WM_QUERYENDSESSION => return 1,
+            WM_ENDSESSION => {
+                if wp != 0 {
+                    KillTimer(hwnd, TIMER_FOLDER);
+                    let cb = ctx(|c| c.on_end_session.clone());
+                    end_session_steps(|| flush_folder(false), cb);
+                    wlog("end of session: folder flushed, session signalled");
                 }
                 return 0;
             }
@@ -2254,6 +2283,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
                 theme_gate: ThemeGate::default(),
                 folder_letter: opts.folder_letter,
                 on_folder: opts.on_folder.clone(),
+                on_end_session: opts.on_end_session.clone(),
                 folder_gate: FolderGate::default(),
             })
         });
@@ -2368,7 +2398,7 @@ mod host_tests {
     fn sampler_is_fast_only_while_the_button_is_down() {
         assert_eq!(sample_interval_ms(true), 15);
         assert_eq!(sample_interval_ms(false), SAMPLE_IDLE_MS);
-        assert!(SAMPLE_IDLE_MS > SAMPLE_ACTIVE_MS);
+        const _: () = assert!(SAMPLE_IDLE_MS > SAMPLE_ACTIVE_MS);
         // idle interval plus a request in flight stays well inside the 300 ms intent window
         assert!(Duration::from_millis(u64::from(SAMPLE_IDLE_MS) * 2) <= clipboard::INTENT_WINDOW);
     }
@@ -2435,6 +2465,16 @@ mod host_tests {
         assert_eq!(g.offer(ms(10_100), t("g")), None);
         assert_eq!(g.flush(ms(10_200)), Some(t("g")));
     }
+    #[test]
+    fn end_of_session_flushes_the_folder_then_signals_the_session() {
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let (o1, o2) = (order.clone(), order.clone());
+        let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(move || o2.lock().unwrap().push("signal"));
+        end_session_steps(move || o1.lock().unwrap().push("flush"), Some(signal));
+        assert_eq!(*order.lock().unwrap(), vec!["flush", "signal"]);
+        end_session_steps(|| {}, None); // no callback: nothing to do, no panic
+    }
+
     use crate::desktop::{Station, compare_snapshots, host_test_lock};
     use crate::download::{NODE_ASSET, NODE_LICENSE_ASSET, REH_ASSET, WEBVIEW2_ASSET};
     use crate::drive;
@@ -2830,7 +2870,7 @@ mod host_tests {
             assert!(!text.contains("SECRET") && !text.contains(BOX1), "no box text in the banner: {text}");
             // dismiss happens inside the page (no message to the host for it)
             control.run_script("document.querySelector('#code-sbx-warning button').click();");
-            poll_for(15, "the dismissed banner", || Some(()).filter(|_| banner_in_page(control) == "none"));
+            poll_for(15, "the dismissed banner", || (banner_in_page(control) == "none").then_some(()));
 
             // the badge goes when the box closes; the test closes its own box
             unsafe { PostMessageW(box1, WM_CLOSE, 0, 0) };

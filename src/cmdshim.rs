@@ -33,18 +33,12 @@ pub fn cmdshim_exe(dist_root: &Path) -> PathBuf {
     cmdshim_dir(dist_root).join(CMD_EXE_NAME)
 }
 
-/// Copy `src` to `<dist>\tools\cmdshim\cmd.exe` (skipped when size and time match).
+/// Copy `src` to `<dist>\tools\cmdshim\cmd.exe` (skipped when the bytes match, see `stage_copy`).
 pub fn stage_cmd_shim(dist_root: &Path, src: &Path) -> Result<PathBuf, String> {
     let dir = cmdshim_dir(dist_root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let dst = dir.join(CMD_EXE_NAME);
-    let fresh = match (std::fs::metadata(src), std::fs::metadata(&dst)) {
-        (Ok(s), Ok(d)) => s.len() == d.len() && matches!((s.modified(), d.modified()), (Ok(a), Ok(b)) if b >= a),
-        _ => false,
-    };
-    if !fresh {
-        std::fs::copy(src, &dst).map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
-    }
+    crate::stage_copy(src, &dst)?;
     Ok(dst)
 }
 

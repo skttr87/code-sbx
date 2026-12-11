@@ -398,6 +398,8 @@ pub fn run_ide_checks(session: &Session, dist_root: &Path) -> IdeSelfTest {
     let info = Arc::new(Mutex::new(PartsInfo::default()));
     let parts_done = Arc::new(AtomicBool::new(false));
     let udf = dist_root.join("data").join("webview2");
+    // the test build has one more field (`auto_answer`), so the update is only redundant outside tests
+    #[cfg_attr(not(test), allow(clippy::needless_update))]
     let probe = WindowProbe { page: Some(PAGE_PROBE.replace("__PREFIX__", &prefix)), frame: Some(FRAME_PROBE.to_string()), ..WindowProbe::default() };
 
     // the static part of the debug-port check: the arguments the window will use (ports are placeholders)

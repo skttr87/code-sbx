@@ -1833,7 +1833,7 @@ mod host_tests {
         assert!((200..400).contains(&cookie), "cookie: HTTP {cookie}");
         let (bad_cookie, _, _) = get("/", "Cookie: vscode-tkn=wrong\r\n");
         assert_eq!(bad_cookie, 403);
-        let ws = format!("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
+        let ws = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
         let ws_req = |q: &str| format!("GET /{q} HTTP/1.1\r\nHost: 127.0.0.1:{ide}\r\n{ws}\r\n");
         let (ws_none, _, _) = raw(ide, &ws_req("?reconnectionToken=a&reconnection=false"), true);
         assert_eq!(ws_none, 403, "websocket upgrade without a token is refused");
@@ -1855,7 +1855,7 @@ mod host_tests {
         let until = Instant::now() + Duration::from_secs(30);
         let sport: u16 = loop {
             let out = web.output_text();
-            if let Some(p) = out.split("PORT=").nth(1).and_then(|r| r.trim().split_whitespace().next()).and_then(|r| r.parse().ok()) {
+            if let Some(p) = out.split("PORT=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|r| r.parse().ok()) {
                 break p;
             }
             assert!(web.exit_code().is_none() && Instant::now() < until, "node http server did not start: {out}");

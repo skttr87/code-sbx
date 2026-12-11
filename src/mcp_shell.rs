@@ -1568,7 +1568,7 @@ mod host_tests {
         }
         let mut bytes = vec![0u8; env_size];
         rd(env_ptr, &mut bytes)?;
-        let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let wide: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         Ok(wide
             .split(|c| *c == 0)
             .take_while(|e| !e.is_empty())

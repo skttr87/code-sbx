@@ -77,7 +77,7 @@ fn host_s43_matrix() {
         no_internet_for_tests(no_inet);
         extra_caps_for_tests(caps);
         let token = create_restricted_token(&ac).expect("restricted token");
-        let out = run.join(format!("out-{}.txt", &label[..2].trim()));
+        let out = run.join(format!("out-{}.txt", label[..2].trim()));
         let _ = std::fs::remove_file(&out);
         let cmdline = format!("\"{}\" \"{}\" {}", exe.display(), out.display(), specs.join(" "));
         let opts = RestrictedSpawnOptions {

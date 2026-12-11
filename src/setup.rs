@@ -302,12 +302,58 @@ fn fresh_staging(dist_root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 fn replace_dir(staged: &Path, target: &Path) -> Result<(), String> {
+    replace_dir_with(staged, target, |a, b| fs::rename(a, b))
+}
+
+/// Swap `staged` into `target` without a moment where neither exists: the old folder is renamed to
+/// `<name>.old-<n>`, the staged one is renamed into place, then the old one is deleted. If the second
+/// rename fails the old folder is renamed back. `rename` is injectable for the rollback test.
+fn replace_dir_with(
+    staged: &Path,
+    target: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let mut old = None;
     if target.exists() {
-        fs::remove_dir_all(target)
-            .map_err(|e| format!("clean(`{}`) failed: {e}", target.display()))?;
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut n = 0u32;
+        let dst = loop {
+            let p = target.with_file_name(format!("{name}.old-{n}"));
+            if !p.exists() {
+                break p;
+            }
+            n += 1;
+        };
+        rename(target, &dst).map_err(|e| {
+            format!("rename(`{}` -> `{}`) failed: {e}", target.display(), dst.display())
+        })?;
+        old = Some(dst);
     }
-    fs::rename(staged, target).map_err(|e| {
-        format!("rename(`{}` -> `{}`) failed: {e}", staged.display(), target.display())
+    if let Err(e) = rename(staged, target) {
+        let back = match &old {
+            Some(o) => match rename(o, target) {
+                Ok(()) => String::new(),
+                Err(e2) => format!("; the old folder stays at `{}` ({e2})", o.display()),
+            },
+            None => String::new(),
+        };
+        return Err(format!("rename(`{}` -> `{}`) failed: {e}{back}", staged.display(), target.display()));
+    }
+    if let Some(o) = old {
+        // best effort: a leftover `.old-<n>` only costs disk space (the next setup picks a free number)
+        let _ = fs::remove_dir_all(&o);
+    }
+    Ok(())
+}
+
+/// Setup changes `tools\` and the host ACLs: refuse while a session runs.
+fn lock_for_setup() -> Result<crate::session::SessionLock, String> {
+    crate::session::SessionLock::acquire().map_err(|e| {
+        if e == crate::session::ALREADY_RUNNING {
+            "code-sbx is running: close the code-sbx window first, then run setup again".to_string()
+        } else {
+            e
+        }
     })
 }
 
@@ -388,6 +434,7 @@ pub fn run_setup(
     cache_dir: Option<&Path>,
     accept_host_changes: bool,
 ) -> Result<(), String> {
+    let _lock = lock_for_setup()?;
     crate::install_loc::enforce_install_location(dist_root)?;
     print_upstream_notice();
 
@@ -469,6 +516,42 @@ mod ide_component_tests {
         let p = std::env::current_dir().unwrap().join(".tmp").join(format!("setup-ide-{tag}-{n}"));
         fs::create_dir_all(p.join("tools")).unwrap();
         p
+    }
+
+    #[test]
+    fn setup_refuses_while_a_session_holds_the_lock() {
+        let _g = crate::session::session_lock_test_guard();
+        let held = crate::session::SessionLock::acquire().expect("lock");
+        let err = lock_for_setup().err().expect("refused");
+        assert!(err.contains("close the code-sbx window first"), "{err}");
+        drop(held);
+        assert!(lock_for_setup().is_ok());
+    }
+
+    #[test]
+    fn replace_dir_swaps_and_rolls_back() {
+        let d = tmp("swap");
+        let (staged, target) = (d.join("new"), d.join("tools").join("reh"));
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(staged.join("f"), "new").unwrap();
+        fs::write(target.join("f"), "old").unwrap();
+        // the second rename fails: the old folder is back, the staged one is untouched
+        let calls = std::cell::Cell::new(0);
+        let err = replace_dir_with(&staged, &target, |a, b| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 { Err(std::io::Error::other("injected")) } else { fs::rename(a, b) }
+        })
+        .unwrap_err();
+        assert!(err.contains("injected"), "{err}");
+        assert_eq!(fs::read_to_string(target.join("f")).unwrap(), "old");
+        assert!(staged.join("f").exists());
+        assert!(!d.join("tools").join("reh.old-0").exists());
+        // the normal swap: the new content is in place and the old folder is gone
+        replace_dir(&staged, &target).unwrap();
+        assert_eq!(fs::read_to_string(target.join("f")).unwrap(), "new");
+        assert!(!staged.exists() && !d.join("tools").join("reh.old-0").exists());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

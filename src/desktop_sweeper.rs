@@ -239,9 +239,8 @@ impl DesktopSweeper {
                 let mut tracker = Tracker::default();
                 let mut wait = IDLE_POLL;
                 loop {
-                    match rx.recv_timeout(wait) {
-                        Err(RecvTimeoutError::Timeout) => {}
-                        _ => break,
+                    if !matches!(rx.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                        break;
                     }
                     let now = t0.elapsed().as_millis() as u64;
                     let wins = snapshot(desktop, &job);

@@ -77,7 +77,8 @@ fn m006_selftest_default_and_host_e2e() {
     fs::create_dir_all(&dist_root).expect("create dist_root");
     let _guard = DirCleanupGuard(dist_root.clone());
 
-    for bin in ["code-sbx.exe"] {
+    {
+        let bin = "code-sbx.exe";
         let src = find_built_exe(bin);
         fs::copy(&src, dist_root.join(bin)).expect("copy bin into dist_root");
     }
@@ -163,11 +164,8 @@ fn m006_package_guard_clean_and_negative_cases() {
 
     let clean_stage = work_dir.join("clean_stage");
     fs::create_dir_all(clean_stage.join("branding")).expect("create branding");
-    for bin in ["code-sbx.exe"] {
-        fs::copy(find_built_exe(bin), clean_stage.join(bin)).expect("copy bin");
-    }
+    fs::copy(find_built_exe("code-sbx.exe"), clean_stage.join("code-sbx.exe")).expect("copy bin");
     fs::copy(root.join("assets").join("sandbox.toml"), clean_stage.join("sandbox.toml")).expect("copy sandbox.toml");
-    fs::copy(root.join("assets").join("agent-rules.md"), clean_stage.join("agent-rules.md")).expect("copy agent-rules.md");
     fs::copy(root.join("assets").join("README.md"), clean_stage.join("README.md")).expect("copy README.md");
     fs::copy(root.join("assets").join("setup.bat"), clean_stage.join("setup.bat")).expect("copy setup.bat");
     fs::copy(root.join("assets").join("diagnose.bat"), clean_stage.join("diagnose.bat")).expect("copy diagnose.bat");

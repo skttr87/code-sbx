@@ -1556,6 +1556,9 @@ for c in kids:
         );
     }
 
+    /// (pid, later raw mode) of one live process.
+    type LaterRawMode = (u32, Result<u32, String>);
+
     /// Spawn `cmdline` in a fresh job, wait until `want` pids were seen, record their later raw
     /// modes, then end the job. Returns (port results, root pid, (pid, later raw) per live pid).
     fn mode_phase(
@@ -1565,7 +1568,7 @@ for c in kids:
         exe: &Path,
         cmdline: &str,
         want: usize,
-    ) -> (Vec<ModeResult>, u32, Vec<(u32, Result<u32, String>)>) {
+    ) -> (Vec<ModeResult>, u32, Vec<LaterRawMode>) {
         let job = SandboxJob::create().unwrap();
         let opts = RestrictedSpawnOptions {
             exe_path: exe,

@@ -17,6 +17,9 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
+
+/// Shows a text in the IDE banner (`Warnings::notice_fn`).
+pub type NoticeFn = Arc<dyn Fn(&str) + Send + Sync>;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -558,7 +561,7 @@ impl Warnings {
 
     /// Shows `text` (already safe: program names go through [`safe_image`]) in the one IDE banner. `None`
     /// when there is no IDE window to tell.
-    pub fn notice_fn(&self) -> Option<Arc<dyn Fn(&str) + Send + Sync>> {
+    pub fn notice_fn(&self) -> Option<NoticeFn> {
         let post = self.post.clone()?;
         Some(Arc::new(move |text: &str| post(banner_script(text))))
     }

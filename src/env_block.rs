@@ -103,9 +103,11 @@ pub fn prepare_sandbox_home(dist_root: &Path) -> Result<(), String> {
     }
     let cfg = sandbox_git_config_path(dist_root);
     // only a missing file is created (an existing one, even a link, is never rewritten here)
-    if fs::symlink_metadata(&cfg).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
-    } else if matches!(crate::safefs::read_capped(&home, &cfg), Ok(Some(old)) if { let o = old.replace("\r\n", "\n"); o == SANDBOX_GIT_CONFIG_V1 || o == SANDBOX_GIT_CONFIG_V2 }) {
+    // ... or an older product-written version is brought up to date
+    let missing = fs::symlink_metadata(&cfg).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if missing
+        || matches!(crate::safefs::read_capped(&home, &cfg), Ok(Some(old)) if { let o = old.replace("\r\n", "\n"); o == SANDBOX_GIT_CONFIG_V1 || o == SANDBOX_GIT_CONFIG_V2 })
+    {
         judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
     }
     let rc = sandbox_curlrc_path(dist_root);

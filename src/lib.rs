@@ -291,6 +291,45 @@ pub fn console_safe(s: &str) -> String {
         .collect()
 }
 
+/// Whether two files have the same size and the same bytes.
+fn same_content(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::io::Read;
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    let mut left = ma.len();
+    while left > 0 {
+        let n = left.min(ba.len() as u64) as usize;
+        if fa.read_exact(&mut ba[..n]).is_err() || fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+        left -= n as u64;
+    }
+    true
+}
+
+/// Make `dst` a copy of `src` (staged helper exes). A destination with the same size and the same bytes is left
+/// alone; otherwise the copy goes to `<dst>.tmp` and is renamed over `dst`, so a reader never sees a half file.
+/// Returns whether `dst` was replaced.
+pub fn stage_copy(src: &std::path::Path, dst: &std::path::Path) -> Result<bool, String> {
+    if same_content(src, dst) {
+        return Ok(false);
+    }
+    let mut tmp_name = dst.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    tmp_name.push(".tmp");
+    let tmp = dst.with_file_name(tmp_name);
+    let err = |e: std::io::Error| format!("copy {} -> {}: {e}", src.display(), dst.display());
+    std::fs::copy(src, &tmp).map_err(err)?;
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    Ok(true)
+}
+
 /// Process-wide lock for lib tests that create, use or delete the `CodeSbx.Cmd` profile.
 #[cfg(test)]
 pub(crate) fn profile_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -309,6 +348,23 @@ mod tests {
         assert_eq!(console_safe("p\u{85}q\u{9b}r"), "p?q?r");
         assert_eq!(console_safe("\u{202A}\u{202E}\u{2066}\u{2069}ok\u{2067}"), "????ok?");
         assert_eq!(console_safe("ünï ✓ \u{2028}"), "ünï ✓ \u{2028}");
+    }
+
+    #[test]
+    fn stage_copy_replaces_same_size_different_bytes_and_skips_identical() {
+        let d = std::env::current_dir().unwrap().join(".tmp").join(format!("stage-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (src, dst) = (d.join("src.exe"), d.join("dst.exe"));
+        std::fs::write(&src, b"abcdef").unwrap();
+        assert!(stage_copy(&src, &dst).unwrap(), "missing: copied");
+        assert!(!stage_copy(&src, &dst).unwrap(), "identical: skipped");
+        // same size, newer destination time, other bytes (a rollback to an older exe of the same size)
+        std::fs::write(&dst, b"abcdeX").unwrap();
+        assert!(stage_copy(&src, &dst).unwrap());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"abcdef");
+        assert!(!d.join("dst.exe.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
