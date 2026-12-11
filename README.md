@@ -1,5 +1,13 @@
 # code-sbx
 
+[![Latest release](https://img.shields.io/github/v/release/skttr87/code-sbx)](https://github.com/skttr87/code-sbx/releases)
+[![Licence: FCL-1.0-ALv2](https://img.shields.io/badge/licence-FCL--1.0--ALv2-blue)](LICENSE)
+[![Platform: Windows 11 x64](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](#requirements)
+[![CI](https://github.com/skttr87/code-sbx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skttr87/code-sbx/actions/workflows/ci.yml)
+
+**Give AI agents room to work, not your whole PC.**<br>
+*A VSCodium-based IDE in a native Windows AppContainer sandbox. No virtual machine, no admin prompt.*
+
 <p align="left">
   <img src="branding/icon.svg" width="80" height="80" alt="code-sbx icon" />
 </p>
@@ -8,13 +16,17 @@
 
 Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 two years after its release). Created by Ihsan.
 
-[Install](#install) | [Quick start](#quick-start) | [Troubleshooting](#troubleshooting) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
+[Install](#install) | [Why I built code-sbx](#why-i-built-code-sbx) | [Quick start](#quick-start) | [Troubleshooting](#troubleshooting) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc) | [Performance](#performance) | [Privacy](#privacy) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence) | [For developers](#for-developers)
 
 ![code-sbx demo: inside the sandbox, listing C:\Users and writing to C:\ are refused; example.com answers 200 and the private address 10.0.0.1 is refused by the proxy](branding/demo.gif)
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
 - Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as its own drive letter (normally `X:`). Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
 - Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL.
+
+## Why I built code-sbx
+
+<!-- Ihsan: short personal story here -->
 
 ## Quick start
 
@@ -243,6 +255,20 @@ Logs:
 - The raw logs in a diagnose folder are not redacted; only its `report.txt` is. Host names stay in `report.txt`, including the refused ones from `net-broker.log`.
 - Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 
+## What code-sbx changes on your PC
+
+Everything below is done for your user only, without administrator rights.
+
+- **AppContainer profile `CodeSbx.Cmd`** (HKCU), recorded in `data\host-changes.log`: **remains** after the window closes. Removed by `cleanup-host --profile`.
+- **Permissions and integrity labels on code-sbx's own folders** (`workspace\`, `tools\`, `data\`, `data\sandbox-home\` and the files in the code-sbx folder): set on every start, **remain**. They are only inside the code-sbx folder; deleting the folder removes them. `cleanup-host` does not revert them.
+- **Workspace drive letter** (normally `X:`, mapped for your user): **undone when the window closes**; by `cleanup-host` after a crash.
+- **Explorer label and icon for that drive** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons\<letter>`): **undone when the window closes**; by `cleanup-host` or the next launch after a crash.
+- **One access entry on the session's Windows window station, and the sandbox's own desktop `code-sbx-<id>`**: **undone when the window closes** (the station is checked to be as before); by `cleanup-host` after a crash. Your own desktop and `WinSta0` are not changed.
+- **Network proxy and its named pipe** (`codesbx-net-<id>`, local to your PC): exist only for the session and **end with it**. Nothing is written to disk for them.
+- **Credential Manager:** code-sbx does not use it, so nothing is left there.
+
+Known gap: when Windows logs off or shuts down while a session is open, the sandbox programs are ended, but the drive label can **remain** until your next code-sbx launch or `cleanup-host`.
+
 ## Reporting a bug
 
 1. Double-click `diagnose.bat` (or run `.\code-sbx.exe diagnose`). It starts code-sbx as usual, with extra logging. The window title says "diagnose mode".
@@ -259,6 +285,29 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 - code-sbx does not update itself or its components from upstream. The core (code-sbx and the pinned downloads) changes only through a new code-sbx release that Ihsan approved, with new pinned SHA-256 values.
 - IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
 - code-sbx itself sends no usage data.
+
+## Performance
+
+Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 14 GB RAM, NVMe SSD, Windows 11 24H2 (build 26100). An empty project, no agent extension installed. Medians of 5 runs. Your numbers will differ.
+
+| What | Result |
+| :--- | :--- |
+| Start until the IDE page has loaded | about 8.1 s (first start after setup: 10.3 s). About 7 s of this is the launch self-test, which checks the isolation before anything runs. Extensions can still be starting after the page has loaded. |
+| Close until a new session can start | about 2.8 s |
+| Python CPU benchmark, inside the sandbox vs directly on the PC | 5.58 s vs 5.55 s (+0.5 %) |
+| 2,000 small files (4 KB each), inside vs directly: write / read | +6 % / +3 % |
+| One 200 MB file, inside vs directly: write / read | about the same / +3 % |
+| Deleting those test files, inside vs directly | 0.22 s vs 0.17 s (+29 %) |
+| Memory at idle (private) | about 270 MB for the programs inside the sandbox, about 400 MB for the IDE window (WebView2), about 7 MB for `code-sbx.exe` itself |
+| Disk | 0.7 MB zip. About 450 MB after setup (IDE server 200 MB, Node.js 89 MB, Git 83 MB, Python 62 MB); the IDE's profile and state add about 60 MB with use. |
+
+## Privacy
+
+- code-sbx sends no usage data.
+- Its own network use is the setup downloads from pinned URLs on `github.com` and `www.nuget.org`, each checked against a fixed SHA-256 value. Network use by programs inside the sandbox is described in [Network](#network).
+- Logs stay on your PC in the code-sbx folder (see [Folders and logs](#folders-and-logs)). `net-broker.log` and `ide-net.log` exist only in diagnose mode.
+- `report` redacts names and paths and sends nothing; you decide what leaves your PC.
+- IDE telemetry and update checks are off by default (see [Updates](#updates)).
 
 ## Known limits
 
@@ -318,3 +367,11 @@ The name "code-sbx", its logo and icon, and the "Ihsan" branding are not license
 code-sbx is an independent project by Ihsan and is not affiliated with, sponsored or endorsed by Anthropic, Google, Microsoft or the VSCodium project. code-sbx installs no extensions. Extensions you install from Open VSX (including the Claude Code and Antigravity agents) are used under their publishers' own terms. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 Claude and Claude Code are trademarks of Anthropic, PBC. Google Antigravity is a trademark of Google LLC. Visual Studio Code is a trademark of Microsoft Corporation. VSCodium is a community project.
+
+## For developers
+
+- Build from source: the Rust 1.100.1 `x86_64-pc-windows-gnu` toolchain, then `cargo build --release`.
+- Release package and compliance guard: `.\.venv\Scripts\python.exe scripts\package.py` (must print `OK`).
+- Check and test: `powershell -NoProfile -File .\scripts\verify.ps1` (`-Test <name>` for one test file, `-Full` for everything).
+- Some tests start a real sandbox session; run them with no other code-sbx session open.
+- Code contributions are not accepted at this time; issues are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the build details and the rules.
