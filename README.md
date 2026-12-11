@@ -8,8 +8,6 @@
 **Give AI agents room to work, not your whole PC.**<br>
 *A VSCodium-based IDE in a native Windows AppContainer sandbox. No virtual machine, no admin prompt.*
 
-**Run VSCodium and AI coding agents inside a Windows AppContainer sandbox: no VM, no WSL, no admin rights.**
-
 Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 two years after its release). Created by Ihsan.
 
 [Install](#install) | [Why I built code-sbx](#why-i-built-code-sbx) | [Quick start](#quick-start) | [Troubleshooting](#troubleshooting) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc) | [Performance](#performance) | [Privacy](#privacy) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
@@ -18,7 +16,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
 - Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as its own drive letter (normally `X:`). Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
-- Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL.
+- No admin rights needed by design (standard-user verification pending): no administrator prompt, no driver, no virtual machine, no WSL.
 
 ## Why I built code-sbx
 
