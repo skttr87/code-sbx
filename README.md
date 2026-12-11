@@ -293,7 +293,8 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 | Python CPU benchmark, inside the sandbox vs directly on the PC | 5.58 s vs 5.55 s (+0.5 %) |
 | 2,000 small files (4 KB each), inside vs directly: write / read | +6 % / +3 % |
 | One 200 MB file, inside vs directly: write / read | about the same / +3 % |
-| Deleting those test files, inside vs directly | 0.22 s vs 0.17 s (+29 %) |
+| Deleting 2,000 small files, inside vs directly | 0.20 s vs 0.16 s (+29 %, about 0.02 ms more per file; median of 12 runs) |
+| Deleting one 200 MB file, inside vs directly | about the same (12 ms) |
 | Memory at idle (private) | about 270 MB for the programs inside the sandbox, about 400 MB for the IDE window (WebView2), about 7 MB for `code-sbx.exe` itself |
 | Disk | 0.7 MB zip. About 450 MB after setup (IDE server 200 MB, Node.js 89 MB, Git 83 MB, Python 62 MB); the IDE's profile and state add about 60 MB with use. |
 
