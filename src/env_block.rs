@@ -57,12 +57,27 @@ pub fn sandbox_git_config_path(dist_root: &Path) -> PathBuf {
 /// default that our `GIT_CONFIG_NOSYSTEM=1` drops; measured in a session (M010 Step 6) it takes
 /// `git status` on 4,000 files from ~57 ms to ~42 ms. `core.preloadIndex` is already on by default;
 /// `core.untrackedCache` and `feature.manyFiles` measured no gain and are not seeded.
+/// `http.schannelCheckRevoke = best-effort`: MinGit's schannel checks certificate revocation (CRL/OCSP)
+/// with direct connects that ignore the proxy and are blocked in the sandbox (CRYPT_E_REVOCATION_OFFLINE);
+/// best-effort still rejects a certificate known to be revoked but accepts an unreachable answer. Seeded
+/// in the file (not GIT_CONFIG_* env, which is command scope and beats every user file) so a user's
+/// own global or repository setting still wins. `http.sslBackend = schannel` (the MinGit default backend,
+/// measured) is needed too: git applies schannelCheckRevoke only when a backend is named, and the
+/// system config that names it is dropped by GIT_CONFIG_NOSYSTEM (measured: without it the key has no effect).
 pub const SANDBOX_GIT_CONFIG: &str =
-    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n";
+    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n";
 
-/// The content earlier versions wrote. A config that still equals it byte for byte was never edited
+/// The contents earlier versions wrote. A config that still equals one byte for byte was never edited
 /// and is upgraded to [`SANDBOX_GIT_CONFIG`]; any other content is left alone.
 const SANDBOX_GIT_CONFIG_V1: &str = "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n";
+const SANDBOX_GIT_CONFIG_V2: &str = "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n";
+
+/// curl's per-user config (curl reads `%HOME%\.curlrc`; HOME is the sandbox home). Same reason as the git
+/// setting: System32 curl.exe uses schannel and its revocation check ignores the proxy.
+pub fn sandbox_curlrc_path(dist_root: &Path) -> PathBuf {
+    sandbox_home_dir(dist_root).join(".curlrc")
+}
+pub const SANDBOX_CURLRC: &str = "ssl-revoke-best-effort\n";
 
 /// Create the sandbox profile folders and, if missing, the git config. An existing config is
 /// never overwritten.
@@ -90,8 +105,12 @@ pub fn prepare_sandbox_home(dist_root: &Path) -> Result<(), String> {
     // only a missing file is created (an existing one, even a link, is never rewritten here)
     if fs::symlink_metadata(&cfg).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
-    } else if matches!(crate::safefs::read_capped(&home, &cfg), Ok(Some(old)) if old.replace("\r\n", "\n") == SANDBOX_GIT_CONFIG_V1) {
+    } else if matches!(crate::safefs::read_capped(&home, &cfg), Ok(Some(old)) if { let o = old.replace("\r\n", "\n"); o == SANDBOX_GIT_CONFIG_V1 || o == SANDBOX_GIT_CONFIG_V2 }) {
         judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
+    }
+    let rc = sandbox_curlrc_path(dist_root);
+    if fs::symlink_metadata(&rc).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        judge(&rc, crate::safefs::write_atomic(&home, &rc, SANDBOX_CURLRC))?;
     }
     Ok(())
 }
@@ -384,6 +403,11 @@ mod tests {
         assert!(text.contains("defaultRefFormat = reftable"), "{text}");
         assert!(text.contains("[init]"));
         assert!(text.contains("fscache = true"), "{text}");
+        assert!(text.contains("schannelCheckRevoke = best-effort"), "{text}");
+        assert_eq!(fs::read_to_string(sandbox_curlrc_path(&dist)).unwrap(), SANDBOX_CURLRC);
+        fs::write(&cfg, SANDBOX_GIT_CONFIG_V2).unwrap();
+        prepare_sandbox_home(&dist).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), SANDBOX_GIT_CONFIG);
         // an untouched config of an earlier version is upgraded, an edited one is kept
         fs::write(&cfg, SANDBOX_GIT_CONFIG_V1).unwrap();
         prepare_sandbox_home(&dist).unwrap();

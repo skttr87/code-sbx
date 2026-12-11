@@ -131,7 +131,7 @@ Every start runs crash recovery and a launch self-test first. The self-test chec
 How it works:
 
 - On Public networks (the Windows default) the sandbox has no direct network access. Traffic goes through code-sbx's proxy on your PC, which refuses local network addresses (your LAN, private ranges reached through a VPN, and the PC itself).
-- The session sets `HTTPS_PROXY` and `HTTP_PROXY`. Tools that honour them work: curl, git, pip, npm, Node, Python, Claude Code, Antigravity and extension installs. PowerShell in the IDE terminal gets the proxy through its own terminal profile, "PowerShell (code-sbx)".
+- The session sets `HTTPS_PROXY` and `HTTP_PROXY`. Tools that honour them work: curl, git, pip, npm, Node, Python, Claude Code, Antigravity and extension installs. PowerShell in the IDE terminal gets the proxy through its own terminal profile, "PowerShell (code-sbx)". Inside the sandbox, git and curl check certificate revocation best-effort, because their revocation lookups cannot use the proxy.
 - On Private or company (Domain) networks, and only when no Public network is connected, the sandbox has direct internet access. Windows blocks your own subnet, but other private ranges (for example reached through a VPN) stay reachable for programs that do not use the proxy. code-sbx picks the mode at launch and shows no warning.
 - If the network type changes during a session, the mode stays as launched until the next start. For example, a session started on Public that moves to Private can reach that network's own subnet.
 
@@ -148,7 +148,7 @@ Local model servers:
 
 - The sandbox cannot reach model servers on your PC (for example Ollama at `localhost:11434`) or on other machines in your network.
 - You can run one inside the sandbox, for example a portable Ollama in the workspace (`X:`). Programs inside reach it on `127.0.0.1`.
-- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox (NVIDIA RTX 3050 Ti and AMD Radeon, with direct network access). NVIDIA Vulkan was not available.
+- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox (NVIDIA RTX 3050 Ti and AMD Radeon). NVIDIA Vulkan was not available.
 
 ## Folders and logs
 

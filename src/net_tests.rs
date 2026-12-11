@@ -35,6 +35,10 @@ impl Rig {
 
     /// `observer` gets the dist folder and returns the broker observer (diagnose mode) or `None` (normal run).
     fn start_observed(name: &str, net: TestNet, python: bool, observer: impl FnOnce(&Path) -> Option<crate::netbroker::Observer>) -> Rig {
+        Self::start_full(name, net, python, false, observer)
+    }
+
+    fn start_full(name: &str, net: TestNet, python: bool, git: bool, observer: impl FnOnce(&Path) -> Option<crate::netbroker::Observer>) -> Rig {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let top = project_tmp(name);
         let _ = std::fs::remove_dir_all(&top);
@@ -48,6 +52,10 @@ impl Rig {
         if python {
             let py_tar = root.join(".tmp").join("m005-cache").join(PYTHON_ASSET.filename);
             crate::setup::install_python(&dist, &py_tar).expect("install python");
+        }
+        if git {
+            let git_zip = root.join(".tmp").join("s24").join("dl").join(crate::download::MINGIT_ASSET.filename);
+            crate::setup::install_mingit_core(&dist, &git_zip).expect("install git");
         }
         let st = Station::open_session().unwrap();
         let before = st.snapshot().unwrap();
@@ -363,6 +371,56 @@ fn host_net_a4_proxy_restart_never_direct() {
     // pointing a client at a dead proxy port through the same env
     let (c, _) = r.run(Path::new(r"C:\Windows\System32\curl.exe"), &["-sS", "-o", "NUL", "--max-time", "8", "https://example.com"], 30, &[("HTTPS_PROXY", "http://127.0.0.1:9"), ("https_proxy", "http://127.0.0.1:9")]);
     assert_eq!(c, 7, "a dead proxy is a connection error, never a direct fallback");
+    r.finish();
+}
+
+// ------------------------------------------------------------------ git / curl (schannel) revocation through the proxy
+
+#[test]
+#[ignore = "host: M012 git revocation fix, MinGit and curl.exe over https through the proxy (real session, internet)"]
+fn host_net_git_curl_https_best_effort_revocation() {
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let r = Rig::start_full("m012-net-git", TestNet::Force(NetMode::Proxy), false, true, |_| None);
+    let git = r.dist.join(r"tools\git\ucrt64\bin\git.exe");
+    let curl = Path::new(r"C:\Windows\System32\curl.exe");
+    // the seeded config and curlrc are what the sandbox reads
+    let (c, o) = r.run(&git, &["config", "--get", "http.schannelCheckRevoke"], 60, &[]);
+    assert!(c == 0 && o.trim() == "best-effort", "{c} {o}");
+    // libcurl logs which revocation mode git really applied
+    let (_, o) = r.run(&git, &["ls-remote", "https://github.com/git/git", "HEAD"], 120, &[("GIT_CURL_VERBOSE", "1")]);
+    assert!(o.contains("ignore revocation offline errors"), "best-effort not applied: {o}");
+    // popular host, and hosts this PC may never have contacted (revocation data not cached)
+    for url in ["https://github.com/git/git", "https://git.sr.ht/~sircmpwn/scdoc", "https://codeberg.org/forgejo/forgejo", "https://gitlab.com/gitlab-org/gitlab-shell"] {
+        let (c, o) = r.run(&git, &["ls-remote", url, "HEAD"], 120, &[]);
+        println!("[GIT] ls-remote {url}: exit {c} {}", o.trim());
+        assert!(c == 0 && o.contains("HEAD"), "{url}: {o}");
+    }
+    let dest = format!("{}clone-test", r.drive());
+    let (c, o) = r.run(&git, &["clone", "--depth", "1", "https://github.com/octocat/Hello-World", &dest], 180, &[]);
+    println!("[GIT] clone: exit {c} {}", o.trim());
+    assert!(c == 0 && r.dist.join(r"workspace\clone-test\README").is_file(), "{o}");
+    let _ = std::fs::remove_dir_all(r.dist.join(r"workspace\clone-test"));
+    // a user's own setting still wins: strict checking fails offline-revocation again (or works if the answer is cached)
+    let (c, o) = r.run(&git, &["-c", "http.schannelCheckRevoke=true", "ls-remote", "https://codeberg.org/forgejo/forgejo", "HEAD"], 120, &[]);
+    println!("[GIT] strict override: exit {c} {}", o.trim());
+    // curl.exe
+    for url in ["https://example.com", "https://codeberg.org", "https://git.sr.ht"] {
+        let (c, o) = r.run(curl, &["-sS", "-o", "NUL", "-w", "%{http_code}", url], 60, &[]);
+        println!("[CURL] {url}: exit {c} {}", o.trim());
+        assert!(c == 0 && o.trim().starts_with('2') || o.trim().starts_with('3'), "{url}: {o}");
+    }
+    // curl.exe (8.x, no revocation line in its log) finds the seeded .curlrc in the sandbox HOME: a marker line added
+    // to the file shows up as the User-Agent, and `-q` (no config file) leaves it out
+    let rc = crate::env_block::sandbox_curlrc_path(&r.dist);
+    assert_eq!(std::fs::read_to_string(&rc).unwrap(), crate::env_block::SANDBOX_CURLRC);
+    std::fs::write(&rc, format!("{}user-agent = \"curlrc-marker\"\n", crate::env_block::SANDBOX_CURLRC)).unwrap();
+    let (c, o) = r.run(curl, &["-sv", "-o", "NUL", "https://git.sr.ht"], 60, &[]);
+    println!("[CURL] verbose: exit {c}, marker read {}", o.contains("curlrc-marker"));
+    assert!(c == 0 && o.contains("User-Agent: curlrc-marker"), "curl did not read the .curlrc: {o}");
+    let (c, o) = r.run(curl, &["-q", "-sv", "-o", "NUL", "https://git.sr.ht"], 60, &[]);
+    println!("[CURL] -q: exit {c}, marker read {}", o.contains("curlrc-marker"));
+    assert!(!o.contains("curlrc-marker"), "{o}");
     r.finish();
 }
 
