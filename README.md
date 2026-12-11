@@ -1,4 +1,4 @@
-# code-sbx
+# <img src="branding/icon.svg" width="40" height="40" alt="" align="top"> code-sbx
 
 [![Latest release](https://img.shields.io/github/v/release/skttr87/code-sbx)](https://github.com/skttr87/code-sbx/releases)
 [![Licence: FCL-1.0-ALv2](https://img.shields.io/badge/licence-FCL--1.0--ALv2-blue)](LICENSE)
@@ -8,15 +8,11 @@
 **Give AI agents room to work, not your whole PC.**<br>
 *A VSCodium-based IDE in a native Windows AppContainer sandbox. No virtual machine, no admin prompt.*
 
-<p align="left">
-  <img src="branding/icon.svg" width="80" height="80" alt="code-sbx icon" />
-</p>
-
 **Run VSCodium and AI coding agents inside a Windows AppContainer sandbox: no VM, no WSL, no admin rights.**
 
 Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 two years after its release). Created by Ihsan.
 
-[Install](#install) | [Why I built code-sbx](#why-i-built-code-sbx) | [Quick start](#quick-start) | [Troubleshooting](#troubleshooting) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc) | [Performance](#performance) | [Privacy](#privacy) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence) | [For developers](#for-developers)
+[Install](#install) | [Why I built code-sbx](#why-i-built-code-sbx) | [Quick start](#quick-start) | [Troubleshooting](#troubleshooting) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc) | [Performance](#performance) | [Privacy](#privacy) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
 
 ![code-sbx demo: inside the sandbox, listing C:\Users and writing to C:\ are refused; example.com answers 200 and the private address 10.0.0.1 is refused by the proxy](branding/demo.gif)
 
@@ -34,13 +30,13 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 
 1. Download the release zip from the [latest release](https://github.com/skttr87/code-sbx/releases/latest).
 
-   > [!NOTE]
-   > It is recommended to extract and use it on your other drive, like `D:\` or `E:\`.
+> [!NOTE]
+> It is recommended to extract and use it on your other drive, like `D:\` or `E:\`.
 
 2. One-time setup only: double-click `setup.bat`. Setup asks `Proceed? [y/N]:`. Type `y` and press Enter. If you only press Enter, that means No and setup stops. Setup then downloads the parts it needs. At the end it prints "Setup finished. You can now open code-sbx.exe."
 
-   > [!NOTE]
-   > If Windows shows a SmartScreen warning (code-sbx.exe is not code-signed yet), click "More info", then "Run anyway".
+> [!NOTE]
+> If Windows shows a SmartScreen warning (code-sbx.exe is not code-signed yet), click "More info", then "Run anyway".
 
 3. Double-click `code-sbx.exe`. The IDE opens in its own window every time you want to start the app.
 
@@ -99,7 +95,7 @@ The [full list](#known-limits) and [SECURITY.md](SECURITY.md) have the details.
 
 ---
 
-## What code-sbx is
+## About code-sbx
 
 code-sbx runs a VSCodium IDE server and everything started from it (terminals, extensions, AI agents such as Claude Code and Antigravity, Git, Python, build tools) inside a Windows sandbox. You see the IDE in code-sbx's own window on your desktop.
 
@@ -110,7 +106,7 @@ code-sbx runs from the folder you unpack it into. It is not fully self-contained
 ## Requirements
 
 - Windows 10 or 11 x64: designed for both; tested so far only on Windows 11 IoT Enterprise LTSC 2024 (24H2, build 26100).
-- Designed to need no administrator rights; tested so far with an administrator-capable account. A standard-user test is pending.
+- No admin rights needed by design (standard-user verification pending).
 - The Microsoft Edge WebView2 Runtime (included in Windows 11; on Windows 10 install it from Microsoft if code-sbx says it is missing).
 - Internet: setup follows the Windows proxy setting for its downloads. Company proxies are not supported for the agents and tools inside; see [Network](#network).
 - code-sbx.exe is not code-signed yet, so Windows SmartScreen may warn on the first run.
@@ -282,7 +278,7 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 
 ## Updates
 
-- code-sbx does not update itself or its components from upstream. The core (code-sbx and the pinned downloads) changes only through a new code-sbx release that Ihsan approved, with new pinned SHA-256 values.
+- code-sbx does not update itself or its components from upstream. They change only through a new code-sbx release that has already been tested.
 - IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
 - code-sbx itself sends no usage data.
 
@@ -360,18 +356,10 @@ This summary is not the licence. The [LICENSE](LICENSE) file is the binding text
 
 ## Forks and branding
 
-The name "code-sbx", its logo and icon, and the "Ihsan" branding are not licensed under FCL-1.0-ALv2. Anyone who redistributes a modified version, as far as the licence permits, must replace `product_name`, `company_name` and `icon.ico` in `branding\brand.toml` in the source and rebuild, so that it is not presented as an official release.
+All rights to the code-sbx name, logo, icon, and Ihsan branding are reserved and excluded from the FCL-1.0-ALv2 licence. Any permitted redistribution of a modified version must remove this branding by replacing `product_name`, `company_name`, and `icon.ico` in `branding\brand.toml` and rebuilding from source, so it cannot be confused with an official release.
 
 ## Third-party software
 
 code-sbx is an independent project by Ihsan and is not affiliated with, sponsored or endorsed by Anthropic, Google, Microsoft or the VSCodium project. code-sbx installs no extensions. Extensions you install from Open VSX (including the Claude Code and Antigravity agents) are used under their publishers' own terms. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 Claude and Claude Code are trademarks of Anthropic, PBC. Google Antigravity is a trademark of Google LLC. Visual Studio Code is a trademark of Microsoft Corporation. VSCodium is a community project.
-
-## For developers
-
-- Build from source: the Rust 1.100.1 `x86_64-pc-windows-gnu` toolchain, then `cargo build --release`.
-- Release package and compliance guard: `.\.venv\Scripts\python.exe scripts\package.py` (must print `OK`).
-- Check and test: `powershell -NoProfile -File .\scripts\verify.ps1` (`-Test <name>` for one test file, `-Full` for everything).
-- Some tests start a real sandbox session; run them with no other code-sbx session open.
-- Code contributions are not accepted at this time; issues are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the build details and the rules.
