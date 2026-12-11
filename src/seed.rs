@@ -56,7 +56,7 @@ pub fn merge_ide_settings(existing: &str, drive_root: &str) -> Result<String, St
     // has neither a profile list nor a default profile of their own (their choice stays).
     let has = |k| crate::jsonc::extract_field_slice(&merged, k).is_some();
     if has(PROFILES_KEY) || has(DEFAULT_PROFILE_KEY) {
-        return Ok(merged);
+        return upgrade_old_ps_profile(merged, OLD_PS_TERMINAL_COMMANDS);
     }
     upsert_top_level(
         &merged,
@@ -87,12 +87,31 @@ pub fn ps_terminal_command() -> String {
 
 /// `{"PowerShell (code-sbx)": {path, args, icon}}` (the value of [`PROFILES_KEY`]).
 fn ps_terminal_profiles_json() -> String {
+    ps_terminal_profiles_json_for(&ps_terminal_command())
+}
+
+fn ps_terminal_profiles_json_for(command: &str) -> String {
     format!(
         "{{\n    {}: {{\n      \"path\": {},\n      \"args\": [\"-NoLogo\", \"-NoExit\", \"-Command\", {}],\n      \"icon\": \"terminal-powershell\"\n    }}\n  }}",
         format_json_string(PS_PROFILE_NAME),
         format_json_string(&crate::system_powershell().to_string_lossy()),
-        format_json_string(&ps_terminal_command()),
+        format_json_string(command),
     )
+}
+
+/// Earlier values of [`ps_terminal_command`] that code-sbx seeded (add the old text here whenever the command
+/// changes). A profile list that is exactly one of those seeds is replaced by the current one; anything the
+/// user edited stays. (Empty: the command has not changed since it was first seeded.)
+const OLD_PS_TERMINAL_COMMANDS: &[&str] = &[];
+
+fn upgrade_old_ps_profile(merged: String, old_commands: &[&str]) -> Result<String, String> {
+    let current = ps_terminal_profiles_json();
+    let is_old = crate::jsonc::extract_field_slice(&merged, PROFILES_KEY)
+        .is_some_and(|s| s != current && old_commands.iter().any(|c| s == ps_terminal_profiles_json_for(c)));
+    if !is_old {
+        return Ok(merged);
+    }
+    upsert_top_level(&merged, &[(PROFILES_KEY, &current)])
 }
 
 /// Defaults handed to the web workbench as `configurationDefaults` (key, JSON value). Measured in the served
@@ -493,6 +512,22 @@ mod tests {
             assert!(m.contains(mine), "{m}");
             assert!(!m.contains("PowerShell (code-sbx)"), "{m}");
         }
+    }
+
+    #[test]
+    fn an_old_seeded_powershell_profile_is_upgraded_and_an_edited_one_stays() {
+        let fresh = merge_ide_settings("", "X:\\").unwrap();
+        // pretend the seed written earlier used another command
+        let old_cmd = format!("try{{$x=1}}catch{{}};{}", ps_terminal_command());
+        let old = fresh.replace(&format_json_string(&ps_terminal_command()), &format_json_string(&old_cmd));
+        assert_ne!(old, fresh);
+        let up = upgrade_old_ps_profile(old.clone(), &[&old_cmd]).unwrap();
+        assert_eq!(up, fresh, "an exact old seed is replaced");
+        // not in the list of old seeds: untouched
+        assert_eq!(upgrade_old_ps_profile(old.clone(), &[]).unwrap(), old);
+        // edited by the user: untouched
+        let edited = old.replace("-NoLogo", "-NoProfile");
+        assert_eq!(upgrade_old_ps_profile(edited.clone(), &[&old_cmd]).unwrap(), edited);
     }
 
     #[test]

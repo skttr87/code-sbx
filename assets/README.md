@@ -31,7 +31,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 ### Known limits (read first)
 
 - It shares the Windows kernel with your PC. It is not a virtual machine.
-- On Public networks (the Windows default) programs inside reach the internet only through code-sbx's proxy, which refuses local network addresses. On Private or company (Domain) networks they have direct internet access, and some private ranges stay reachable (see [Network](#network)).
+- On Public networks (the Windows default) programs inside are designed to reach the internet only through code-sbx's proxy, which refuses local network addresses. On Private or company (Domain) networks they have direct internet access, and some private ranges stay reachable (see [Network](#network)).
 - Your Windows account name and computer name are visible inside.
 - Files written in the sandbox are untrusted outside it.
 - There is no isolation between projects in `workspace\`.
@@ -130,8 +130,8 @@ Every start runs crash recovery and a launch self-test first. The self-test chec
 
 How it works:
 
-- On Public networks (the Windows default) the sandbox has no direct network access. Traffic goes through code-sbx's proxy on your PC, which refuses local network addresses (your LAN, private ranges reached through a VPN, and the PC itself).
-- The session sets `HTTPS_PROXY` and `HTTP_PROXY`. Tools that honour them work: curl, git, pip, npm, Node, Python, Claude Code, Antigravity and extension installs. PowerShell in the IDE terminal gets the proxy through its own terminal profile, "PowerShell (code-sbx)". Inside the sandbox, git and curl check certificate revocation best-effort, because their revocation lookups cannot use the proxy.
+- On Public networks (the Windows default) the sandbox is designed to have no direct network access. Traffic goes through code-sbx's proxy on your PC, which refuses local network addresses (your LAN, private ranges reached through a VPN, and the PC itself).
+- The session sets `HTTPS_PROXY` and `HTTP_PROXY`. Tools that honour them work: curl, git, pip, npm, Node, Python, Claude Code, Antigravity and extension installs. PowerShell in the IDE terminal gets the proxy through its own terminal profile, "PowerShell (code-sbx)". Inside the sandbox, git and curl accept a certificate when its revocation status cannot be fetched; through the proxy this is always the case, so a revoked certificate can be accepted.
 - On Private or company (Domain) networks, and only when no Public network is connected, the sandbox has direct internet access. Windows blocks your own subnet, but other private ranges (for example reached through a VPN) stay reachable for programs that do not use the proxy. code-sbx picks the mode at launch and shows no warning.
 - If the network type changes during a session, the mode stays as launched until the next start. For example, a session started on Public that moves to Private can reach that network's own subnet.
 
@@ -141,6 +141,7 @@ Limits:
 - Tools that ignore proxy settings cannot connect on Public networks.
 - `ssh` does not start inside the sandbox.
 - PowerShell that an agent or a tool starts directly (for example `powershell.exe` run by Claude Code) gets no proxy; use curl or another tool that honours the proxy variables, or the IDE terminal. If you already set your own default terminal profile or profile list in the IDE, code-sbx leaves it alone and PowerShell in that terminal has no proxy.
+- A terminal tab restored from an earlier session keeps its earlier profile and gets no proxy; open a new terminal.
 - Company networks and VPNs that Windows marks Private were not measured.
 - Claude Code's proxy use was checked with version 2.1.337 only.
 
@@ -148,7 +149,7 @@ Local model servers:
 
 - The sandbox cannot reach model servers on your PC (for example Ollama at `localhost:11434`) or on other machines in your network.
 - You can run one inside the sandbox, for example a portable Ollama in the workspace (`X:`). Programs inside reach it on `127.0.0.1`.
-- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox (NVIDIA RTX 3050 Ti and AMD Radeon). NVIDIA Vulkan was not available.
+- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox on one PC (NVIDIA RTX 3050 Ti and AMD Radeon). NVIDIA Vulkan was not available.
 
 ## Folders and logs
 
@@ -172,7 +173,7 @@ Logs:
 - `boundary-audit.log`: the agent boundary hook log, in `data\` and in `sandbox-data\`.
 - `data\sandbox-home\code-sbx\mcp-shell.log`: commands that Antigravity's agent ran through code-sbx's `sbx-shell` tool.
 - Diagnose runs write their extra logs and report into `data\diagnose\<time>\`, including `net-broker.log` (one line per network broker decision: time, ALLOW or REFUSE (or ERROR and similar), host and port, the reason of a refusal; no paths, headers, bodies or resolved addresses). The newest 3 folders are kept, none older than 7 days; `report` writes `data\report-<time>.txt` (the newest 5 are kept).
-- The raw logs in a diagnose folder are not redacted; only its `report.txt` is.
+- The raw logs in a diagnose folder are not redacted; only its `report.txt` is. Host names stay in `report.txt`, including the refused ones from `net-broker.log`.
 - Run `.\code-sbx.exe log` for the sizes and what each log holds and never holds. You can delete the logs while code-sbx is closed.
 
 ## Reporting a bug

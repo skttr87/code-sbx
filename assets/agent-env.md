@@ -12,7 +12,7 @@
 - Work in {DRIVE}:\ and your home folder. "Access is denied" elsewhere is an expected boundary, not a permission problem to fix: ask the user to copy needed files into {DRIVE}:\.
 @claude - If Read refuses a file in your scratchpad or temp folder, write or copy it into {DRIVE}:\ first.
 - Prefer PowerShell. In cmd, full C:\ or D:\ paths and `where` fail: use PowerShell, {DRIVE}:\ paths or bare command names.
-- HTTPS internet works; the local network, the user's localhost services and SSH do not. Use HTTPS git remotes.
+- HTTPS internet works. On Public networks programs reach it through code-sbx's proxy (HTTPS_PROXY), which refuses local network addresses; on Private/Domain networks other private ranges can stay reachable for programs that ignore the proxy. The user's localhost services are not reachable. ssh does not start: use HTTPS git remotes.
 - No Windows Credential Manager: keep tokens in files or environment variables. Open login or web URLs with Python `webbrowser` or $env:BROWSER (the user confirms); `start` and Start-Process open nothing.
 - GUI programs run invisibly and are closed. Code cannot read the clipboard: ask the user to paste with Ctrl+V.
 - Python 3.12 is `python` (`py` runs the same Python, no other versions); the venv warning "location may have moved" is harmless.
