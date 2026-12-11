@@ -20,14 +20,17 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 
 ### Install
 
-1. Download the release zip and `SHA256SUMS` from Releases. Optional: compare the hash of the zip with the one in `SHA256SUMS`:
-   ```powershell
-   (Get-FileHash .\code-sbx-v0.1.0-win64.zip).Hash
-   ```
-   Then unzip it to a short path that you own, for example `D:\code-sbx`. Not the root of a drive, not a OneDrive folder, not `Program Files` or the Windows folder, and no network drive. A path without your user name is best (see [Where to install](#where-to-install)).
-2. Double-click `setup.bat`. Setup asks `Proceed? [y/N]:`. Type `y` and press Enter. If you only press Enter, that means No and setup stops. Setup then downloads the parts it needs. At the end it prints "Setup finished. You can now open code-sbx.exe."
-3. If Windows shows a SmartScreen warning (code-sbx.exe is not code-signed yet), click "More info", then "Run anyway".
-4. Double-click `code-sbx.exe`. The IDE opens in its own window.
+1. Download the release zip from the [latest release](https://github.com/skttr87/code-sbx/releases/latest).
+
+   > [!NOTE]
+   > It is recommended to extract and use it on your other drive, like `D:\` or `E:\`.
+
+2. One-time setup only: double-click `setup.bat`. Setup asks `Proceed? [y/N]:`. Type `y` and press Enter. If you only press Enter, that means No and setup stops. Setup then downloads the parts it needs. At the end it prints "Setup finished. You can now open code-sbx.exe."
+
+   > [!NOTE]
+   > If Windows shows a SmartScreen warning (code-sbx.exe is not code-signed yet), click "More info", then "Run anyway".
+
+3. Double-click `code-sbx.exe`. The IDE opens in its own window every time you want to start the app.
 
 ### Open a project
 
@@ -40,7 +43,7 @@ More in [Your projects](#your-projects).
 
 ### Everyday tips
 
-- **Copy and paste in the terminal.** Selecting text copies it. A right-click with nothing selected pastes the clipboard text straight away. Warning: if a password or other secret is on your clipboard, a right-click pastes it into the terminal, and everything you paste becomes visible to the programs inside. Ctrl+V pastes too.
+- **Copy and paste in the terminal.** It is recommended to copy and paste using Ctrl+C then Ctrl+V. The right-click menu, then Copy and Paste, may not work because the app inside the container cannot read your clipboard.
 - **Python packages.** pip refuses to install outside a virtual environment. In the IDE terminal (PowerShell), make one in your project and activate it, then install:
   ```powershell
   python -m venv .venv
