@@ -16,5 +16,5 @@
 - No Windows Credential Manager: keep tokens in files or environment variables. Open login or web URLs with Python `webbrowser` or $env:BROWSER (the user confirms); `start` and Start-Process open nothing.
 - GUI programs run invisibly and are closed. Code cannot read the clipboard: ask the user to paste with Ctrl+V.
 - Python 3.12 is `python` (`py` runs the same Python, no other versions); the venv warning "location may have moved" is harmless.
-- Install tools per project (pip in a venv, npm without -g); admin installers, Windows services, symlinks, WSL and Docker are unavailable.
+- Install tools per project (pip goes in a venv; Node and npm are not installed); admin installers, Windows services, symlinks, WSL and Docker are unavailable.
 - PowerShell 5.1: write text files with `-Encoding utf8`; run scripts with `-ExecutionPolicy Bypass`.
