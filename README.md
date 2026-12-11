@@ -10,7 +10,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 
 [Quick start](#quick-start) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
 
-<!-- demo: short screen recording, added later -->
+![code-sbx demo: inside the sandbox, listing C:\Users and writing to C:\ are refused; example.com answers 200 and the private address 10.0.0.1 is refused by the proxy](branding/demo.gif)
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
 - Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
