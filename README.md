@@ -288,7 +288,7 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 
 ## Performance
 
-Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 14 GB RAM, NVMe SSD, Windows 11 24H2 (build 26100). An empty project, no agent extension installed. Medians of 5 runs. Your numbers will differ.
+Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe SSD, Windows 11 24H2 (build 26100). An empty project, no agent extension installed. Medians of 5 runs. Your numbers will differ.
 
 | What | Result |
 | :--- | :--- |
