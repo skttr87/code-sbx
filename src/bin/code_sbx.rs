@@ -51,8 +51,8 @@ fn print_help() {
     println!();
     println!("Commands:");
     println!("  (none) | open [folder]  Start the IDE in the sandbox and open its window. The folder is a");
-    println!("                          workspace inside dist\\workspace (default: the last one used,");
-    println!("                          else dist\\workspace itself); it appears as its own drive letter.");
+    println!("                          project inside workspace\\ next to code-sbx.exe (default: the last one");
+    println!("                          used, else workspace\\ itself); it appears as its own drive letter.");
     println!("                          Closing the window ends everything and restores the host.");
     println!("                          Runs recovery and the launch self-test first.");
     println!("  shell [--workspace <path>] [--accept-host-changes]");
@@ -86,8 +86,8 @@ fn print_help() {
     println!("                          whole file). Read-only; works with or without a session.");
     println!("  diagnose [folder]       The same as open, with extra logging into data\\diagnose\\<time>\\ (the");
     println!("                          window title says \"diagnose mode\"; the sandbox is unchanged). When the");
-    println!("                          window closes it writes a redacted report there, opens it in Notepad");
-    println!("                          and the folder in Explorer. Nothing is sent anywhere.");
+    println!("                          window closes it writes a redacted report there and opens report.txt");
+    println!("                          in Notepad. Nothing is sent anywhere.");
     println!("  report [--isolation] [--no-open]");
     println!("                          Write a redacted report (version, Windows build, install-path class,");
     println!("                          self-test, ends of the logs) to data\\report-<time>.txt and open it in");

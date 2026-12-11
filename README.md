@@ -8,25 +8,64 @@
 
 Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 two years after its release). Created by Ihsan.
 
-[Quick start](#quick-start) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
+[Install](#install) | [Quick start](#quick-start) | [Troubleshooting](#troubleshooting) | [Known limits](#known-limits) | [Your projects](#your-projects) | [Daily use](#daily-use) | [Reporting a bug](#reporting-a-bug) | [Licence](#licence)
 
 ![code-sbx demo: inside the sandbox, listing C:\Users and writing to C:\ are refused; example.com answers 200 and the private address 10.0.0.1 is refused by the proxy](branding/demo.gif)
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
-- Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as drive `X:`. Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
-- Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL. Near-native speed.
+- Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as its own drive letter (normally `X:`). Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
+- Needs no administrator rights: no administrator prompt, no driver, no virtual machine, no WSL.
 
-### Quick start
+## Quick start
 
-1. Download the release zip and `SHA256SUMS` from Releases. Compare the hash with the one in `SHA256SUMS`:
+### Install
+
+1. Download the release zip and `SHA256SUMS` from Releases. Optional: compare the hash of the zip with the one in `SHA256SUMS`:
    ```powershell
    (Get-FileHash .\code-sbx-v0.1.0-win64.zip).Hash
    ```
-2. Unpack the zip to a short path you own, for example `D:\code-sbx`.
-3. Run `setup.bat` once.
-4. Double-click `code-sbx.exe`.
-5. Copy (or `git clone`) a project into `D:\code-sbx\workspace\<name>`, not cut and paste (see [Your projects](#your-projects)), and open it with `.\code-sbx.exe open <name>`.
-6. Install your agent extension (for example Claude Code or Antigravity) from Open VSX in the IDE's Extensions view and sign in with the paste-code flow (the sign-in page opens in your normal browser after you confirm).
+   Then unzip it to a short path that you own, for example `D:\code-sbx`. Not the root of a drive, not a OneDrive folder, not `Program Files` or the Windows folder, and no network drive. A path without your user name is best (see [Where to install](#where-to-install)).
+2. Double-click `setup.bat`. Setup asks `Proceed? [y/N]:`. Type `y` and press Enter. If you only press Enter, that means No and setup stops. Setup then downloads the parts it needs. At the end it prints "Setup finished. You can now open code-sbx.exe."
+3. If Windows shows a SmartScreen warning (code-sbx.exe is not code-signed yet), click "More info", then "Run anyway".
+4. Double-click `code-sbx.exe`. The IDE opens in its own window.
+
+### Open a project
+
+1. Put your project in the `workspace\` folder next to `code-sbx.exe`. Make a new folder there, or **copy** (do not cut and paste) or `git clone` an existing project into it.
+2. Open it from PowerShell in the code-sbx folder: `.\code-sbx.exe open <name>`, where `<name>` is the folder name in `workspace\`.
+3. Or, when the IDE is already open, use File, Open Folder. The dialog starts at `X:\`, which is the `workspace\` folder, so pick the project folder there.
+4. Double-clicking `code-sbx.exe` (or `.\code-sbx.exe open` with no name) opens the project you used last. If there is none, it opens `workspace\` itself.
+
+More in [Your projects](#your-projects).
+
+### Everyday tips
+
+- **Copy and paste in the terminal.** Selecting text copies it. A right-click with nothing selected pastes the clipboard text straight away. Warning: if a password or other secret is on your clipboard, a right-click pastes it into the terminal, and everything you paste becomes visible to the programs inside. Ctrl+V pastes too.
+- **Python packages.** pip refuses to install outside a virtual environment. In the IDE terminal (PowerShell), make one in your project and activate it, then install:
+  ```powershell
+  python -m venv .venv
+  .venv\Scripts\Activate.ps1
+  pip install <package>
+  ```
+  Without activating, this also works: `.venv\Scripts\python.exe -m pip install <package>`.
+- **Git.** Use HTTPS remotes (`https://...`). `ssh` does not start inside the sandbox, so `git@...` remotes do not work.
+- **node and npm.** npm is not shipped. The terminal's PATH holds Git, Python and Windows folders only, so `node`, `npm` and `rg` are not found by name there.
+- **Agents.** Install an agent extension (for example Claude Code or Antigravity) from Open VSX in the IDE's Extensions view and sign in with the paste-code flow (the sign-in page opens in your normal browser after you confirm).
+- **One window at a time.** Only one code-sbx session runs at a time. Close the window to end the session; everything inside is ended with it.
+- **Limits.** By default a warning appears when everything inside uses 50% of your PC's memory (at least 2560 MB) or when 150 processes run. A program that asks for more than 75% of your memory (at least 4096 MB) gets an out-of-memory error, and no new program starts while 500 processes run. You can change this in `sandbox.local.toml` (see [Folders and logs](#folders-and-logs)).
+
+### Troubleshooting
+
+| Problem | Likely cause | What to do |
+| :--- | :--- | :--- |
+| "code-sbx is already running in this session" | A session is still open; only one runs at a time. | Close the other code-sbx window, then start again. |
+| `setup.bat` ends right away, or says "Setup did not finish" | You pressed Enter at `Proceed? [y/N]:`; Enter alone means No ("Host AppContainer registration declined by user"). | Run `setup.bat` again, type `y` and press Enter. |
+| pip refuses to install | pip is set to refuse installs outside a virtual environment. | `python -m venv .venv`, activate it, then `pip install` (see Everyday tips). |
+| `npm`, `node` or `rg` not found in the terminal | npm is not shipped, and those tools are not on the terminal's PATH. | Use Python and Git, which are on the PATH. |
+| `git push` or `git clone` over ssh fails | `ssh` does not start inside the sandbox. | Use an HTTPS remote. |
+| A site or a local address (LAN, `localhost` model server on your PC) is refused | On Public networks traffic goes only through code-sbx's proxy, which refuses local network addresses. | See [Network](#network). Run a model server inside the sandbox instead. |
+| A moved project folder does not work | A cut-and-pasted folder keeps its old permissions. | Copy it again to a new name (see [Your projects](#your-projects)). |
+| code-sbx does not start | The launch self-test refuses to start when an isolation check fails, or a crashed session left changes behind. | After a crash, run `.\code-sbx.exe cleanup-host`. Otherwise run `.\code-sbx.exe report` and see [Reporting a bug](#reporting-a-bug). |
 
 ### Known limits (read first)
 
@@ -77,7 +116,7 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
    ```powershell
    .\code-sbx.exe setup
    ```
-2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it.
+2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). The prompt is `Proceed? [y/N]:`. Type `y` and press Enter; pressing Enter alone means No and setup stops. Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it.
 
    Each session also changes the host for its duration: a drive letter for your project with an Explorer label and icon (in HKCU), and an access entry on a Windows window station. These are undone when the window closes, or by `cleanup-host` after a crash.
 3. Setup then downloads six components (plus Node's licence file) from their publishers, checks each file against a SHA-256 value fixed in code-sbx, and installs them into `tools\`:
@@ -94,12 +133,40 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 
 ## Your projects
 
-- Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and links or junctions that point outside `workspace\`, are refused.
-- For an existing project, **copy** it (or `git clone` it) into `workspace\<name>`, then run `.\code-sbx.exe open <name>`.
-- To take results out, `git push` from inside and make a fresh clone on the host, or copy only the files you need. Do not use the folder itself outside code-sbx (see [SECURITY.md](SECURITY.md)).
-- Do not move a project there with cut and paste on the same drive: a moved folder keeps its old permissions, and the sandbox may not be able to use it.
-- The project appears as drive `X:` (or the next free letter). You also see that drive in Explorer during the session.
-- Everything inside can read, change and delete the project. Use Git and backups.
+Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and links or junctions that point outside `workspace\`, are refused.
+
+1. **Start a new project.** Make a new folder in `workspace\`, then open it:
+
+   ```powershell
+   mkdir workspace\my-project
+   .\code-sbx.exe open my-project
+   ```
+
+   - `open` does not create the folder. If the name does not exist in `workspace\`, it stops with an error and changes nothing.
+   - `.\code-sbx.exe open` with no name opens the project you used last. If there is none (or it is gone), it opens `workspace\` itself.
+   - With `workspace\` open you can also make a new folder inside the IDE. It is an ordinary folder in `workspace\`, so you can open it later with `open <name>`.
+
+2. **Bring in an existing project.** **Copy** it, or `git clone` it, into `workspace\<name>`, then open it:
+
+   ```powershell
+   git clone <url> workspace\my-project
+   .\code-sbx.exe open my-project
+   ```
+
+   - Do not cut and paste (move) a folder on the same drive. A moved folder keeps its old permissions, and the sandbox may not be able to use it. On every start, code-sbx only clears the "do not inherit" flag on the project folder. If a moved folder still does not work, copy it again to a new name.
+   - A Python virtual environment (`.venv`) or `node_modules` that you made outside code-sbx is not rewritten when you open the project, and code-sbx has no test for it. Delete them and make them again inside (for example `python -m venv .venv`, `npm ci`).
+
+3. **Switch between projects.** Only one session runs at a time. Close the code-sbx window, then open the other project:
+
+   ```powershell
+   .\code-sbx.exe open other-project
+   ```
+
+   If a session is still running, a second `open` stops with "code-sbx is already running in this session".
+
+4. **Take your work out.** `git push` from inside and make a fresh clone on the host, or copy only the files you need. Do not use the project folder itself outside code-sbx (see [SECURITY.md](SECURITY.md)).
+
+5. **Good to know.** The project appears as its own drive letter: the one used last if it is free, else `X:`, else the first free letter from `Z:` down to `D:`. You also see that drive in Explorer during the session. Everything inside can read, change and delete the project. Use Git and backups.
 
 ## Daily use
 
