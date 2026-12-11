@@ -17,7 +17,7 @@ pub struct NetworkConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsConfig {
     /// Seed the agent environment facts (Claude Code rules file + combined GEMINI.md block). Default
-    /// false until the A/B measurement passes (M010 Step 7b ship gate).
+    /// true (the Claude Code A/B measurement passed); set false in sandbox.local.toml to turn it off.
     pub environment_facts: bool,
 }
 
@@ -197,7 +197,7 @@ impl Default for SandboxConfig {
                 tier2_network: "internet_only".to_string(),
             },
             agents: AgentsConfig {
-                environment_facts: false,
+                environment_facts: true,
             },
             compat: CompatConfig { cmd_shim: true },
             limits: LimitsConfig::default(),
@@ -321,7 +321,7 @@ impl SandboxConfig {
                 }
             }
             ("agents", "environment_facts") => {
-                // anything but a boolean is not an error: warn and use the default (false)
+                // anything but a boolean is not an error: warn and use false (off, the cautious side)
                 self.agents.environment_facts = match val {
                     TomlValue::Bool(b) => b,
                     _ => {
@@ -901,21 +901,21 @@ mod tests {
     }
 
     #[test]
-    fn environment_facts_defaults_to_false_and_an_invalid_value_means_false() {
-        assert!(!SandboxConfig::default().agents.environment_facts);
-        assert!(!SandboxConfig::parse_toml(DEFAULT_SANDBOX_TOML).unwrap().agents.environment_facts);
-        assert!(DEFAULT_SANDBOX_TOML.contains("# environment_facts = false"));
-        let on = SandboxConfig::parse_toml("[agents]\nenvironment_facts = true\n").unwrap();
-        assert!(on.agents.environment_facts);
-        assert!(SandboxConfig::parse_toml(&on.to_toml()).unwrap().agents.environment_facts, "round trip");
+    fn environment_facts_defaults_to_true_and_an_invalid_value_means_false() {
+        assert!(SandboxConfig::default().agents.environment_facts);
+        assert!(SandboxConfig::parse_toml(DEFAULT_SANDBOX_TOML).unwrap().agents.environment_facts);
+        assert!(DEFAULT_SANDBOX_TOML.contains("# environment_facts = true"));
+        let off = SandboxConfig::parse_toml("[agents]\nenvironment_facts = false\n").unwrap();
+        assert!(!off.agents.environment_facts);
+        assert!(!SandboxConfig::parse_toml(&off.to_toml()).unwrap().agents.environment_facts, "round trip");
         for bad in ["\"true\"", "[\"x\"]"] {
             let c = SandboxConfig::parse_toml(&format!("[agents]\nenvironment_facts = {bad}\n")).unwrap();
             assert!(!c.agents.environment_facts, "{bad}");
         }
-        // sandbox.local.toml switches it on (the A/B toggle)
+        // sandbox.local.toml switches it off
         let mut c = SandboxConfig::parse_toml(DEFAULT_SANDBOX_TOML).unwrap();
-        c.merge_from("[agents]\nenvironment_facts = true\n").unwrap();
-        assert!(c.agents.environment_facts);
+        c.merge_from("[agents]\nenvironment_facts = false\n").unwrap();
+        assert!(!c.agents.environment_facts);
     }
 
     #[test]

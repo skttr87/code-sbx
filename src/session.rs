@@ -624,7 +624,7 @@ pub struct Session {
     pub title_bar: crate::theme::TitleBarMode,
     /// `[watcher] end_repeat_offenders` of `sandbox.toml` (default true)
     pub end_repeat_offenders: bool,
-    /// `[agents] environment_facts` of `sandbox.toml` (default false; agent_env seeding)
+    /// `[agents] environment_facts` of `sandbox.toml` (default true; agent_env seeding)
     pub environment_facts: bool,
     /// The job limits from `[limits]` of `sandbox.toml`, set on the job before the first process.
     pub limits: crate::job::JobLimits,

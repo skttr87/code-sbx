@@ -14,7 +14,9 @@
 //!   DEBUG code-sbx, one line "If the user writes SBX_PING, reply exactly SBX_PONG_<AGENT>" is added to each
 //!   rendered text. A release build never reads the variable.
 //!
-//! The switch defaults to false until the A/B measurement (plan\ab_agent_env) passes the ship gate.
+//! The switch defaults to true: the Claude Code A/B measurement (5 runs x 7 tasks per arm) showed 35/35 correct
+//! outcomes with the facts against 15/35 without, at about the same cost-weighted tokens. Set
+//! `environment_facts = false` in sandbox.local.toml to turn it off.
 
 use std::path::{Path, PathBuf};
 
@@ -41,7 +43,7 @@ pub enum Agent {
 /// What the launch seeds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Facts {
-    /// `[agents] environment_facts` of sandbox.toml (default false)
+    /// `[agents] environment_facts` of sandbox.toml (default true)
     pub enabled: bool,
     /// load-check line (debug builds only, see [`canary_enabled`])
     pub canary: bool,
