@@ -268,13 +268,13 @@ terms, with the user's own accounts. code-sbx does not modify these
 extensions, does not bypass their sign-in, and does not proxy, pool or resell
 their credentials or usage. Open VSX's terms of use apply to installing them.
 
-Open questions (not answered by our research so far):
-  - Whether code-sbx adding its local webview origin to the Content Security
-    Policy (frame-ancestors) header of Antigravity's local web pages raises
-    any issue under the Antigravity terms (https://antigravity.google/terms).
-    To be checked with counsel.
-  - The effective date of the current Antigravity terms (section 6) could
-    not be verified.
+So that the extensions' own local web pages can be shown in the code-sbx
+window, code-sbx adds its local window origins to an existing
+frame-ancestors directive of the Content-Security-Policy header of plain-HTTP
+responses from local servers inside the sandbox (for example Antigravity's
+local pages). Nothing else in those responses is changed, and the extension
+files are not changed. The Antigravity terms are at
+https://antigravity.google/terms.
 
 Nothing in this part is legal advice. Check the vendors' current terms
 yourself before you use their extensions.
