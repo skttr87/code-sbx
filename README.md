@@ -15,8 +15,7 @@ Source-available under [FCL-1.0-ALv2](LICENSE) (each version becomes Apache-2.0 
 ![code-sbx demo: inside the sandbox, listing C:\Users and writing to C:\ are refused; example.com answers 200 and the private address 10.0.0.1 is refused by the proxy](branding/demo.gif)
 
 - The whole IDE runs inside the sandbox: the VSCodium server, extensions, terminals, Git, Python, build tools and AI coding agents such as Claude Code and Google Antigravity, in a Less Privileged AppContainer (LPAC) with a restricted token, a job object with memory and process limits, and its own desktop.
-- Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as its own drive letter (normally `X:`). Every launch first runs a self-test from inside the sandbox and does not start if it can open your desktop, clipboard or a test file outside, or if it can reach your clipboard through a terminal (pseudo-console) route.
-- No admin rights needed by design (standard-user verification pending): no administrator prompt, no driver, no virtual machine, no WSL.
+- Designed to keep your other files and drives, services on your PC, your screen and your clipboard out of reach of programs inside. Your project appears as its own drive letter (normally `X:`). Every launch first runs an isolation self-test from inside the sandbox and does not start if it fails (see [Daily use](#daily-use)).
 
 > [!WARNING]
 > code-sbx is designed to reduce what AI agents and other programs inside can reach, but it cannot guarantee to protect your PC, your data or confidential information. Keep backups, and don't keep secrets in your projects that you can't afford to lose. See [Known limits](#known-limits) and [SECURITY.md](SECURITY.md).
@@ -90,25 +89,15 @@ More in [Your projects](#your-projects).
 - Your Windows account name and computer name are visible inside.
 - Files written in the sandbox are untrusted outside it.
 - There is no isolation between projects in `workspace\`.
-- Preview: tested so far on one PC (Windows 11 24H2). `code-sbx.exe` is not code-signed yet, so SmartScreen may warn.
+- Preview: tested so far on one PC (Windows 11 24H2).
 
 The [full list](#known-limits) and [SECURITY.md](SECURITY.md) have the details.
 
 > [!IMPORTANT]
 > Preview: bugs are expected; report them as GitHub issues (see [Reporting a bug](#reporting-a-bug)). Report suspected security problems privately with GitHub private vulnerability reporting (see [SECURITY.md](SECURITY.md)), not in a public issue.
-> Best-effort user-mode sandbox, not a virtual machine. Provided as is, without warranty. You are responsible for your data and backups.
+> Provided as is, without warranty.
 
 ---
-
-<br>
-
-## About code-sbx
-
-code-sbx runs a VSCodium IDE server and everything started from it (terminals, extensions, AI agents such as Claude Code and Antigravity, Git, Python, build tools) inside a Windows sandbox. You see the IDE in code-sbx's own window on your desktop.
-
-The sandbox uses standard Windows features (a Less Privileged AppContainer (LPAC), a restricted token, a job object and a separate desktop). Your project appears inside as its own drive letter (normally `X:`). [SECURITY.md](SECURITY.md) explains what is isolated and what is not.
-
-code-sbx runs from the folder you unpack it into. It is not fully self-contained: it registers a per-user AppContainer profile in your registry and sets permissions on its own folder (`cleanup-host --profile` removes the profile).
 
 <br>
 
@@ -142,7 +131,7 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
    ```
 2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). The prompt is `Proceed? [y/N]:`. Type `y` and press Enter; pressing Enter alone means No and setup stops. Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it.
 
-   Each session also changes the host for its duration: a drive letter for your project with an Explorer label and icon (in HKCU), and an access entry on a Windows window station. These are undone when the window closes, or by `cleanup-host` after a crash.
+   Each session also makes temporary changes while it runs; see [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc).
 3. Setup then downloads six components (plus Node's licence file) from their publishers, checks each file against a SHA-256 value fixed in code-sbx, and installs them into `tools\`:
    - the VSCodium reh-web IDE server (after the hash check, code-sbx applies small compatibility patches to it),
    - Node.js (a code-sbx build of Node.js with one libuv fix; not an official Node.js release) and its licence file,
@@ -235,7 +224,6 @@ Limits:
 
 - DNS lookups from inside still work.
 - Tools that ignore proxy settings cannot connect on Public networks.
-- `ssh` does not start inside the sandbox.
 - PowerShell that an agent or a tool starts directly (for example `powershell.exe` run by Claude Code) gets no proxy; use curl or another tool that honours the proxy variables, or the IDE terminal. If you already set your own default terminal profile or profile list in the IDE, code-sbx leaves it alone and PowerShell in that terminal has no proxy.
 - A terminal tab restored from an earlier session keeps its earlier profile and gets no proxy; open a new terminal.
 - Company networks and VPNs that Windows marks Private were not measured.
@@ -307,8 +295,6 @@ Do not attach `mcp-shell.log` or any file from `data\sandbox-home\`: they can ho
 
 - code-sbx does not update itself or its components from upstream. They change only through a new code-sbx release that has already been tested.
 - IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
-- code-sbx never sends any usage data.
-
 <br>
 
 ## Performance
@@ -333,7 +319,7 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 
 - code-sbx never sends any usage data.
 - Its own network use is the setup downloads from pinned URLs on `github.com` and `www.nuget.org`, each checked against a fixed SHA-256 value. Network use by programs inside the sandbox is described in [Network](#network).
-- Logs stay on your PC in the code-sbx folder (see [Folders and logs](#folders-and-logs)). `net-broker.log` and `ide-net.log` exist only in diagnose mode.
+- Logs stay on your PC; network logs are written only in diagnose mode (see [Folders and logs](#folders-and-logs)).
 - `report` redacts names and paths and sends nothing; you decide what leaves your PC.
 - IDE telemetry and update checks are off by default (see [Updates](#updates)).
 
@@ -347,7 +333,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 
 - Programs inside can learn some details of your PC and session: the host path of the workspace and of the sandbox home (which can contain your user name), the computer name, your Windows account name (for example `whoami` or `WindowsIdentity` show it, although the `USERNAME` variable is empty), the MachineGuid, parts of your HKCU registry (including recent documents), the wallpaper path, and listings of System32 and Program Files.
 - A program inside can make Windows show a system message box on your desktop. code-sbx warns about it and logs it, and may end a program that repeatedly causes boxes.
-- Network: on Private or company (Domain) networks, programs inside that do not use the proxy reach other private ranges (for example through a VPN), and the mode does not change during a session. Programs that ignore proxy settings cannot connect on Public networks. DNS lookups from inside still work. See [Network](#network).
+- Network: what programs inside can reach depends on the network type; see [Network](#network).
 - Links opened from inside go to your normal browser only after you confirm. A confirmed link can reach your local network (LAN) through your browser.
 - Clipboard commands and programs inside the sandbox do not work: `Get-Clipboard`, `Set-Clipboard` and programs that read or write the clipboard (for example .NET `Clipboard` calls) fail there. Pasting into the IDE with Ctrl+V and copying out of the IDE work, because the code-sbx window handles them on your side (tested for the editor and the terminal).
 - Anything you paste into code-sbx (Ctrl+V, or a right-click paste in the terminal) becomes visible to the programs inside.
