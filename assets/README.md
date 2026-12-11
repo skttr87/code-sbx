@@ -43,7 +43,7 @@ More in [Your projects](#your-projects).
 
 ### Everyday tips
 
-- **Copy and paste in the terminal.** It is recommended to copy and paste using Ctrl+C then Ctrl+V. The right-click menu, then Copy and Paste, may not work because the app inside the container cannot read your clipboard.
+- **Copy and paste in the terminal.** It is recommended to copy and paste using Ctrl+C then Ctrl+V. The right-click menu, then Copy and Paste, may not work because the app inside the container cannot read your clipboard. In the terminal, right-clicking still pastes the text you copied.
 - **Python packages.** pip refuses to install outside a virtual environment. In the IDE terminal (PowerShell), make one in your project and activate it, then install:
   ```powershell
   python -m venv .venv
