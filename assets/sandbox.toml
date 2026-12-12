@@ -13,8 +13,8 @@ tier2_network = "internet_only"
 
 [agents]
 # Write a short list of sandbox facts for AI agents at every launch (Claude Code: ~/.claude/rules/code-sbx.md;
-# Antigravity / Gemini CLI: the code-sbx block in ~/.gemini/GEMINI.md). Set to false in sandbox.local.toml to turn
-# it off (the file and block are removed at the next launch). Default: true
+# Cline: ~/.cline/rules/code-sbx.md; Antigravity / Gemini CLI: the code-sbx block in ~/.gemini/GEMINI.md).
+# Set to false in sandbox.local.toml to turn it off (the files and block are removed at the next launch). Default: true
 # environment_facts = true
 
 [compat]

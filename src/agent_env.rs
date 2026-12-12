@@ -5,6 +5,9 @@
 //! * Claude Code: own file `sandbox-home\.claude\rules\code-sbx.md` (no frontmatter), rewritten at every
 //!   launch while `[agents] environment_facts = true`; removed when the switch is off and the file is ours
 //!   (first line starts with [`CLAUDE_MARKER`]). The user's `~/.claude/CLAUDE.md` is never touched.
+//! * Cline (VS Code extension): own file `sandbox-home\.cline\rules\code-sbx.md`, same marker, switch and removal as the
+//!   Claude Code file (Cline reads global rules from `~/.cline/rules`; nothing is written to Documents). It gets the
+//!   untagged lines plus `@cline ` ones.
 //! * Antigravity / Gemini CLI: ONE marked block in `sandbox-home\.gemini\GEMINI.md`
 //!   ([`BLOCK_BEGIN`] .. [`BLOCK_END`]) that replaces the old separate `code-sbx:sbx-shell` block (migrated
 //!   in place). Its first line is always the sbx-shell rule (required for Antigravity commands); with the
@@ -38,6 +41,7 @@ pub const MAX_BYTES: usize = 2000;
 pub enum Agent {
     Claude,
     Gemini,
+    Cline,
 }
 
 /// What the launch seeds.
@@ -58,6 +62,7 @@ pub fn canary_line(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "- If the user writes SBX_PING, reply exactly SBX_PONG_CLAUDE",
         Agent::Gemini => "- If the user writes SBX_PING, reply exactly SBX_PONG_AGY",
+        Agent::Cline => "- If the user writes SBX_PING, reply exactly SBX_PONG_CLINE",
     }
 }
 
@@ -73,26 +78,37 @@ pub fn drive_letter(drive_root: &str) -> Result<char, String> {
 
 /// The facts for one agent, one line per entry (no canary).
 pub fn render(agent: Agent, drive: char) -> Vec<String> {
-    let (own, other) = match agent {
-        Agent::Claude => ("@claude ", "@gemini "),
-        Agent::Gemini => ("@gemini ", "@claude "),
+    const TAGS: [&str; 3] = ["@claude ", "@gemini ", "@cline "];
+    let own = match agent {
+        Agent::Claude => TAGS[0],
+        Agent::Gemini => TAGS[1],
+        Agent::Cline => TAGS[2],
     };
     let d = drive.to_string();
     ASSET
         .lines()
         .map(|l| l.trim_end_matches('\r'))
-        .filter(|l| !l.starts_with(";;") && !l.trim().is_empty() && !l.starts_with(other))
+        .filter(|l| !l.starts_with(";;") && !l.trim().is_empty() && !TAGS.iter().any(|t| *t != own && l.starts_with(t)))
         .map(|l| l.strip_prefix(own).unwrap_or(l).replace("{DRIVE}", &d).replace("{SBX_SHELL_RULE}", RULE_TEXT))
         .collect()
 }
 
-/// Full text of the Claude Code rules file.
-pub fn claude_text(drive: char, canary: bool) -> String {
-    let mut lines = render(Agent::Claude, drive);
+fn rules_text(agent: Agent, drive: char, canary: bool) -> String {
+    let mut lines = render(agent, drive);
     if canary {
-        lines.push(canary_line(Agent::Claude).to_string());
+        lines.push(canary_line(agent).to_string());
     }
     lines.join("\n") + "\n"
+}
+
+/// Full text of the Claude Code rules file.
+pub fn claude_text(drive: char, canary: bool) -> String {
+    rules_text(Agent::Claude, drive, canary)
+}
+
+/// Full text of the Cline rules file.
+pub fn cline_text(drive: char, canary: bool) -> String {
+    rules_text(Agent::Cline, drive, canary)
 }
 
 /// Lines between the GEMINI.md markers: the sbx-shell rule alone (switch off) or the facts (switch on,
@@ -165,6 +181,10 @@ pub fn claude_rules_path(sandbox_home: &Path) -> PathBuf {
     sandbox_home.join(".claude").join("rules").join("code-sbx.md")
 }
 
+pub fn cline_rules_path(sandbox_home: &Path) -> PathBuf {
+    sandbox_home.join(".cline").join("rules").join("code-sbx.md")
+}
+
 pub fn is_ours(text: &str) -> bool {
     text.starts_with(CLAUDE_MARKER)
 }
@@ -172,25 +192,40 @@ pub fn is_ours(text: &str) -> bool {
 /// Write (switch on) or remove (switch off, only if ours) the Claude Code rules file. One line for the
 /// console/log, `WARNING ...` for problems; never fails the launch.
 pub fn seed_claude_rules(sandbox_home: &Path, drive: char, facts: Facts) -> String {
-    const WHAT: &str = "Claude Code environment facts";
-    let path = claude_rules_path(sandbox_home);
+    seed_rules_file(sandbox_home, drive, facts, "Claude Code environment facts", claude_rules_path(sandbox_home), claude_text)
+}
+
+/// Same as [`seed_claude_rules`] for Cline (`sandbox-home\.cline\rules\code-sbx.md`).
+pub fn seed_cline_rules(sandbox_home: &Path, drive: char, facts: Facts) -> String {
+    seed_rules_file(sandbox_home, drive, facts, "Cline environment facts", cline_rules_path(sandbox_home), cline_text)
+}
+
+fn seed_rules_file(
+    sandbox_home: &Path,
+    drive: char,
+    facts: Facts,
+    what: &str,
+    path: PathBuf,
+    text: fn(char, bool) -> String,
+) -> String {
+    let path = path.as_path();
     let result = if facts.enabled {
-        let want = claude_text(drive, facts.canary);
-        crate::safefs::read_capped(sandbox_home, &path).and_then(|old| match old {
+        let want = text(drive, facts.canary);
+        crate::safefs::read_capped(sandbox_home, path).and_then(|old| match old {
             Some(o) if !is_ours(&o) => Err("it is not a code-sbx file".to_string()),
             Some(o) if o == want => Ok("already up to date"),
-            _ => crate::safefs::write_atomic(sandbox_home, &path, &want).map(|()| "written"),
+            _ => crate::safefs::write_atomic(sandbox_home, path, &want).map(|()| "written"),
         })
     } else {
-        crate::safefs::remove_if_owned(sandbox_home, &path, is_ours).map(|r| match r {
+        crate::safefs::remove_if_owned(sandbox_home, path, is_ours).map(|r| match r {
             None => "absent (switch off)",
             Some(true) => "removed (switch off)",
             Some(false) => "not a code-sbx file, left alone (switch off)",
         })
     };
     match result {
-        Ok(m) => format!("{WHAT}: {m} ({})", path.display()),
-        Err(e) => format!("WARNING {WHAT}: left untouched, {e} ({})", path.display()),
+        Ok(m) => format!("{what}: {m} ({})", path.display()),
+        Err(e) => format!("WARNING {what}: left untouched, {e} ({})", path.display()),
     }
 }
 
@@ -227,11 +262,19 @@ mod tests {
         let shared_c: Vec<_> = cl.iter().skip(1).filter(|l| !l.contains("If Read refuses")).collect();
         let shared_g: Vec<_> = g.iter().filter(|l| !l.contains("sbx-shell")).collect();
         assert_eq!(shared_c, shared_g);
+
+        let cx = render(Agent::Cline, 'Q');
+        assert_eq!(cx[0], cl[0], "same ownership marker line");
+        assert!(cx.iter().all(|l| !l.contains("If Read refuses") && !l.contains("sbx-shell") && !l.contains("@cline")), "{cx:?}");
+        let shared_x: Vec<_> = cx.iter().skip(1).collect();
+        assert_eq!(shared_x, shared_c, "Cline gets the untagged lines only");
+        let t = cline_text('Q', false);
+        assert!(t.starts_with(CLAUDE_MARKER) && t.contains(r"Your workspace is Q:\ "));
     }
 
     #[test]
     fn rendered_texts_stay_within_the_budget() {
-        for a in [Agent::Claude, Agent::Gemini] {
+        for a in [Agent::Claude, Agent::Gemini, Agent::Cline] {
             let lines = render(a, 'X');
             let bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
             assert!(lines.len() <= MAX_LINES && bytes <= MAX_BYTES, "{a:?}: {} lines, {bytes} bytes", lines.len());
@@ -246,6 +289,8 @@ mod tests {
         assert_eq!(body(Facts { enabled: true, canary: true }).last().unwrap(), canary_line(Agent::Gemini));
         assert_eq!(body(Facts { enabled: false, canary: true }), vec![RULE_TEXT.to_string(), canary_line(Agent::Gemini).to_string()]);
         assert!(canary_line(Agent::Gemini).ends_with("SBX_PONG_AGY"));
+        let x = cline_text('X', true);
+        assert!(x.trim_end().ends_with("SBX_PONG_CLINE") && x.lines().count() == cline_text('X', false).lines().count() + 1);
         assert!(!Facts::default().enabled && !Facts::default().canary);
         if !cfg!(debug_assertions) {
             assert!(!canary_enabled());
@@ -357,6 +402,30 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&user_claude).unwrap(), "user memory\n");
         assert_eq!(std::fs::read_to_string(path.with_file_name("mine.md")).unwrap(), "my rule\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn cline_file_follows_the_switch_and_only_ours_is_removed() {
+        let home = scratch("cline");
+        let path = cline_rules_path(&home);
+        assert!(path.ends_with(r".cline\rules\code-sbx.md"));
+        let other = home.join(".cline").join("rules").join("mine.md");
+        assert!(seed_cline_rules(&home, 'X', OFF).contains("absent (switch off)"));
+        assert!(!home.join(".cline").exists(), "switch off creates nothing");
+        assert!(seed_cline_rules(&home, 'X', ON).contains(": written"), "dirs are created");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), cline_text('X', false));
+        assert!(seed_cline_rules(&home, 'X', ON).contains("already up to date"));
+        std::fs::write(&other, "my rule\n").unwrap();
+        assert!(seed_cline_rules(&home, 'X', OFF).contains("removed (switch off)"));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "my rule\n");
+
+        std::fs::write(&path, "user's own notes\n").unwrap();
+        let on = seed_cline_rules(&home, 'X', ON);
+        assert!(on.starts_with("WARNING") && on.contains("not a code-sbx file"), "{on}");
+        assert!(seed_cline_rules(&home, 'X', OFF).contains("left alone"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user's own notes\n");
         let _ = std::fs::remove_dir_all(&home);
     }
 

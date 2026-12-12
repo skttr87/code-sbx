@@ -124,7 +124,7 @@ pub fn global_rule_path(sandbox_home: &Path) -> PathBuf {
     sandbox_home.join(".gemini").join("GEMINI.md")
 }
 
-/// Seed the MCP config, the GEMINI.md block and the Claude Code facts file (in this order, one line
+/// Seed the MCP config, the GEMINI.md block, the Claude Code and the Cline facts files (in this order, one line
 /// each). Never fails the launch: the returned lines (`WARNING ...` for problems) are for the console
 /// and the log.
 pub fn seed_sbx_shell(sandbox_home: &Path, exe: &Path, drive_root: &str, facts: crate::agent_env::Facts) -> Vec<String> {
@@ -149,6 +149,7 @@ pub fn seed_sbx_shell(sandbox_home: &Path, exe: &Path, drive_root: &str, facts: 
                 &mut out,
             );
             out.push(crate::agent_env::seed_claude_rules(sandbox_home, letter, facts));
+            out.push(crate::agent_env::seed_cline_rules(sandbox_home, letter, facts));
         }
         Err(e) => out.push(format!("WARNING agent rules: left untouched, {e}")),
     }

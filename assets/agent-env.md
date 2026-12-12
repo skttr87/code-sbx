@@ -1,11 +1,14 @@
 ;; code-sbx agent environment facts: the single source (M010 Step 7b), rendered at every launch by src\agent_env.rs.
 ;; Lines starting with ";;" are notes for maintainers and are never written.
 ;; "@claude " = only in Claude Code's file (sandbox-home\.claude\rules\code-sbx.md, no frontmatter).
+;; "@cline " = only in Cline's file (sandbox-home\.cline\rules\code-sbx.md, same marker line as Claude's). Cline gets the
+;;           untagged lines; not the @claude scratchpad/Read line and not the @gemini sbx-shell rule.
 ;; "@gemini " = only in the Antigravity / Gemini CLI block in sandbox-home\.gemini\GEMINI.md (no HTML comments there:
 ;;             Gemini CLI sends them to the model; the block markers are added by the code).
-;; Other lines go to both. {DRIVE} = the workspace drive letter (no colon); {SBX_SHELL_RULE} = mcp_seed::RULE_TEXT.
-;; Budget (unit test): at most 20 rendered lines and 2,000 bytes per agent. Every line must prevent an observed mistake.
+;; Other lines go to all three. {DRIVE} = the workspace drive letter (no colon); {SBX_SHELL_RULE} = mcp_seed::RULE_TEXT.
+;; Budget (unit test): at most 20 rendered lines and 2,000 bytes per agent (Claude, Gemini, Cline). Every line must prevent an observed mistake.
 @claude <!-- code-sbx:env v1 — generated at each launch; edits are overwritten -->
+@cline <!-- code-sbx:env v1 — generated at each launch; edits are overwritten -->
 # code-sbx sandbox environment
 @gemini - {SBX_SHELL_RULE}
 - Your workspace is {DRIVE}:\ in a non-admin Windows sandbox. Git output may show the real folder path; that is expected.
