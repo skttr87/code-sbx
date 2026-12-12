@@ -266,11 +266,34 @@ Limits:
 - Company networks and VPNs that Windows marks Private were not measured.
 - Claude Code's proxy use was checked with version 2.1.337 only.
 
-Local model servers:
+Local model servers: the sandbox cannot reach model servers on your PC (for example Ollama at `localhost:11434`) or on other machines in your network. You can run one inside the sandbox instead; see [Local AI models (Ollama)](#local-ai-models-ollama).
 
-- The sandbox cannot reach model servers on your PC (for example Ollama at `localhost:11434`) or on other machines in your network.
-- You can run one inside the sandbox, for example a portable Ollama in the workspace (`X:`). Programs inside reach it on `127.0.0.1`.
-- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox on one PC (NVIDIA RTX 3050 Ti and AMD Radeon). NVIDIA Vulkan was not available.
+<br>
+
+## Local AI models (Ollama)
+
+A portable Ollama can run inside the sandbox. Tools and extensions inside (for example Cline) then use it on `127.0.0.1`. This was checked with Ollama 0.40.6 and Cline on one PC.
+
+1. **Copy** (do not move) the portable Ollama folder into `workspace\`, for example `workspace\ollama-dist`. You can do this while code-sbx is open. A folder moved on the same drive keeps its old permissions, and the sandbox may not be able to run it.
+2. Open the whole workspace (`.\code-sbx.exe open` without a name), so that `X:\` is `workspace\` and every project sees Ollama.
+3. In an IDE terminal, start the server with the models on `X:`:
+   ```powershell
+   $env:OLLAMA_MODELS = "X:\ollama-dist\models"
+   $env:OLLAMA_NO_CLOUD = "1"
+   & "X:\ollama-dist\bin\ollama.exe" serve
+   ```
+   Keep this terminal open. Hiding the panel is fine; closing this terminal or the code-sbx window stops Ollama.
+4. In a second terminal: `& "X:\ollama-dist\bin\ollama.exe" pull <model>`, then `run <model>` or `ls`.
+5. In Cline: API provider **Ollama**, Base URL `http://127.0.0.1:11434` (with `http://`; without it Cline reports "Invalid URL"). Turn on **Use Compact Prompt** (Cline settings, Features) for small models.
+
+Notes:
+
+- Keep the models on `X:`. In the default place (`data\sandbox-home\.ollama`), saving a model can fail with "Access is denied" on the code-sbx folder.
+- `OLLAMA_NO_CLOUD=1` turns off Ollama's cloud models; `pull` still downloads models. Ollama still contacts ollama.com for downloads and model recommendations, through code-sbx's proxy.
+- GPU: CUDA, Direct3D 12 and OpenCL were measured working inside the sandbox on one PC (NVIDIA RTX 3050 Ti and AMD Radeon). NVIDIA Vulkan was not available. Ollama's `serve` output shows which GPU it uses.
+- Context length: on a GPU with little memory Ollama picks a short context (4,096 tokens on 4 GB), which is too short for agent tools like Cline. Set `$env:OLLAMA_CONTEXT_LENGTH` (for example `16384`) before `serve`; a longer context needs more memory and can be slower.
+- Memory: the sandbox memory limit counts Ollama too. A large model may need a higher `memory_max` (see [Settings](#settings)).
+- Ollama creates its own key in `data\sandbox-home\.ollama\` on first start. `logout` does not remove it; delete it by hand before you pass the folder on.
 
 <br>
 
