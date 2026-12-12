@@ -413,6 +413,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - `tasklist` does not work inside (it fails, and in a terminal it may hang until Ctrl+C); use `Get-Process` in PowerShell.
 - Windows Credential Manager cannot be used inside; tools must store sign-ins in files.
 - Antigravity's built-in command runner does not work inside; code-sbx gives its agent the `sbx-shell` tool instead. A vendor update could change this.
+- Antigravity's panel is a page served by its own local program. So that this page can show inside the code-sbx window, code-sbx adds the window's local address to one display header of that page (the list of windows allowed to show it). The Antigravity program, its sign-in and its traffic to Google are not changed. Google's Antigravity terms ask users not to modify or bypass the Antigravity runtime; whether this header change counts is not settled. If that matters to you, use Antigravity outside code-sbx.
 - Java, MSBuild, Docker CLI and WSL are untested inside.
 
 #### Window, paste and sign-in
