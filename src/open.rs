@@ -19,7 +19,8 @@ use crate::lastfolder;
 use crate::link::{LINK_PIPE_ENV, LinkServer, LinkServerOptions};
 use crate::netutil::NetLog;
 use crate::relay::Relay;
-use crate::session::{BackgroundProcess, Session, SessionOptions, UndoOutcome, UndoStack, teardown_problems};
+use crate::launch_par::Progress;
+use crate::session::{BackgroundProcess, Session, SessionOptions, SpawnCtx, UndoOutcome, UndoStack, teardown_problems};
 use crate::tunnel::{Tunnel, TunnelConfig};
 use crate::window::{WindowControl, ide_start_url, ide_window_options_for, run_window};
 use crate::window_rules::LinkSource;
@@ -254,6 +255,158 @@ struct Flow<'a> {
     remember_folder: bool,
     /// diagnose mode: step timings and the window title suffix
     diagnose: Option<Arc<Diagnose>>,
+    /// M016: called when the window is shown / the IDE page has loaded (writes the timing lines)
+    on_shown: Option<WindowHook>,
+    on_ready: Option<WindowHook>,
+}
+
+/// A callback of the launch flow for a window event (any thread).
+pub type WindowHook = Arc<dyn Fn() + Send + Sync>;
+
+// ------------------------------------------------------------------ early parts (M016)
+
+/// Steps that run BESIDE the launch self-test: they only start processes inside the job and a host pipe the
+/// sandbox can talk to (link requests are refused until a window exists). No window, bridge, tunnel or
+/// network path is among them.
+pub const EARLY_STEPS: [&str; 2] = ["link pipe", "IDE server"];
+/// Steps that start only after EVERY launch check passed (the gate): the network path (relay, bridge, tunnel)
+/// and the window.
+pub const GATED_STEPS: [&str; 4] = ["relay", "bridge", "tunnel", "window"];
+/// How long the IDE server start waits for the network check (it has its own, longer, time limits).
+const NET_CHECK_WAIT: Duration = Duration::from_secs(90);
+
+/// What [`start_early`] started: its undo stack (link pipe, IDE server) and what the later steps need.
+#[derive(Default)]
+pub struct EarlyParts {
+    undo: UndoStack,
+    link_pipe: String,
+    token: String,
+    server_pipe: String,
+    server: Option<Arc<BackgroundProcess>>,
+    /// the step that failed (the rest of the early steps did not run)
+    failure: Option<StepFailure>,
+}
+
+impl EarlyParts {
+    /// The failed early step, if one failed (a transient one is retried by the caller like any other step).
+    pub fn failure(&self) -> Option<&StepFailure> {
+        self.failure.as_ref()
+    }
+
+    /// Undo what was started (reverse order); used when a launch check failed.
+    pub fn undo(&mut self) -> Vec<UndoOutcome> {
+        self.undo.run()
+    }
+
+    /// Names of the steps that were started and not yet undone.
+    pub fn started(&self) -> Vec<&str> {
+        self.undo.names()
+    }
+}
+
+/// What the early steps need besides the spawn context.
+pub struct EarlyInput {
+    pub dist: PathBuf,
+    pub control: Arc<WindowControl>,
+    pub log: Arc<NetLog>,
+    pub info: Arc<Mutex<PartsInfo>>,
+}
+
+/// H22 link pipe, started with the context's AppContainer SID. Returns the pipe name.
+fn start_link_pipe(ctx: &SpawnCtx, control: &Arc<WindowControl>, log: &Arc<NetLog>, undo: &mut UndoStack) -> Result<String, String> {
+    let job = ctx.job.clone();
+    let control = control.clone();
+    let mut server = LinkServer::start(LinkServerOptions {
+        ac_sid: ctx.ac_sid_string()?,
+        in_job: Arc::new(move |pid| job.live_pids().is_ok_and(|v| v.contains(&pid))),
+        submit: Arc::new(move |link| control.submit_link(link, LinkSource::Program)),
+        log: log.clone(),
+        #[cfg(test)]
+        ac_mask: None,
+    })?;
+    let name = server.pipe_name().to_string();
+    undo.push("link pipe", move || {
+        server.stop();
+        Ok("link pipe closed".to_string())
+    });
+    Ok(name)
+}
+
+/// What the IDE server start hands to the later steps.
+struct ServerStarted {
+    token: String,
+    pipe: String,
+    process: Option<Arc<BackgroundProcess>>,
+}
+
+fn start_ide_server(
+    ctx: &SpawnCtx,
+    dist: &Path,
+    link_pipe: &str,
+    undo: &mut UndoStack,
+    before_spawn: &dyn Fn(),
+    cancel: &dyn Fn() -> bool,
+) -> Result<ServerStarted, String> {
+    let link_env = [(LINK_PIPE_ENV, link_pipe)];
+    let mut server = IdeServer::start_in(ctx, dist, &link_env, before_spawn, cancel)?;
+    let started = ServerStarted { token: server.token().to_string(), pipe: server.host_pipe_path().to_string(), process: server.process_handle() };
+    undo.push("IDE server", move || server.stop());
+    Ok(started)
+}
+
+/// Runs on the launch thread while the checks run: seeds the agent files, starts the link pipe and the IDE
+/// server. The server is only a node process of the sandbox job: before a client connects it starts no
+/// extension host (plan\knowledge.md, M016), so no workspace code runs; it waits for the network check to
+/// finish before it is created (the broker's outbound counter must see only that check).
+pub fn start_early(ctx: &SpawnCtx, progress: &Arc<Progress>, input: &EarlyInput) -> EarlyParts {
+    let mut e = EarlyParts::default();
+    let t = std::time::Instant::now();
+    seed_agent_files(&input.dist, &ctx.drive_root, ctx.environment_facts);
+    crate::launch_timing::record("seed", t.elapsed());
+    crate::startscreen::begin("starting IDE server");
+    let fail = |step: &'static str, error: String| Some(StepFailure { step, error });
+    // step 1: the link pipe
+    let t = std::time::Instant::now();
+    let r = match crate::quiet::forced_failure("link pipe") {
+        Some(err) => Err(err),
+        None => start_link_pipe(ctx, &input.control, &input.log, &mut e.undo),
+    };
+    crate::launch_timing::record("link pipe", t.elapsed());
+    match r {
+        Ok(name) => e.link_pipe = name,
+        Err(error) => {
+            e.failure = fail("link pipe", error);
+            crate::startscreen::end("starting IDE server");
+            return e;
+        }
+    }
+    // step 2: the IDE server
+    let r = match crate::quiet::forced_failure("IDE server") {
+        Some(err) => Err(err),
+        None => start_ide_server(
+            ctx,
+            &input.dist,
+            &e.link_pipe,
+            &mut e.undo,
+            &|| {
+                if ctx.has_net_check {
+                    progress.wait_done("net.check", NET_CHECK_WAIT);
+                }
+            },
+            &|| progress.failed(),
+        ),
+    };
+    match r {
+        Ok(s) => {
+            e.token = s.token;
+            e.server_pipe = s.pipe;
+            e.server = s.process;
+            input.info.lock().unwrap_or_else(|x| x.into_inner()).server = e.server.clone();
+        }
+        Err(error) => e.failure = fail("IDE server", error),
+    }
+    crate::startscreen::end("starting IDE server");
+    e
 }
 
 // ------------------------------------------------------------------ IDE server watchdog
@@ -333,33 +486,19 @@ fn watch_part(
 /// requests go to the window's confirmation dialog. Started before the IDE server, which passes the
 /// pipe name on to every program inside.
 fn step_links(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
-    let job = c.session.job.clone();
-    let control = c.control.clone();
-    let mut server = LinkServer::start(LinkServerOptions {
-        ac_sid: c.session.ac_sid_string()?,
-        in_job: Arc::new(move |pid| job.live_pids().is_ok_and(|v| v.contains(&pid))),
-        submit: Arc::new(move |link| control.submit_link(link, LinkSource::Program)),
-        log: c.log.clone(),
-        #[cfg(test)]
-        ac_mask: None,
-    })?;
-    c.link_pipe = server.pipe_name().to_string();
-    undo.push("link pipe", move || {
-        server.stop();
-        Ok("link pipe closed".to_string())
-    });
+    c.link_pipe = start_link_pipe(&c.session.spawn_ctx()?, &c.control, &c.log, undo)?;
     Ok(())
 }
 
+/// Used when the server is started after the checks (`run_parts` without early parts: the self-test pages
+/// and the MCP tests); the launch itself starts it through [`start_early`].
 fn step_server(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
     crate::startscreen::status("starting IDE server");
-    let link_env = [(LINK_PIPE_ENV, c.link_pipe.as_str())];
-    let mut server = IdeServer::start_with_env(c.session, &c.dist, &link_env)?;
-    c.token = server.token().to_string();
-    c.server_pipe = server.host_pipe_path().to_string();
-    c.server = server.process_handle();
+    let s = start_ide_server(&c.session.spawn_ctx()?, &c.dist, &c.link_pipe, undo, &|| {}, &|| false)?;
+    c.token = s.token;
+    c.server_pipe = s.pipe;
+    c.server = s.process;
     c.info.lock().unwrap_or_else(|e| e.into_inner()).server = c.server.clone();
-    undo.push("IDE server", move || server.stop());
     Ok(())
 }
 
@@ -408,6 +547,18 @@ fn step_tunnel(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
 /// Runs the message loop of the window on this thread until the window closes.
 fn step_window(c: &mut Flow<'_>, _undo: &mut UndoStack) -> Result<(), String> {
     crate::startscreen::status("opening window");
+    // M016: the window reports when it is shown and when the IDE page has loaded (timing lines)
+    let t_window = std::time::Instant::now();
+    let shown = c.on_shown.clone();
+    c.control.set_shown_hook(Box::new(move || {
+        crate::launch_timing::record("window", t_window.elapsed());
+        if let Some(f) = &shown {
+            f();
+        }
+    }));
+    if let Some(f) = c.on_ready.clone() {
+        c.control.set_ready_hook(Box::new(move || f()));
+    }
     if c.probe.page.is_none() {
         println!(
             "code-sbx: IDE open on 127.0.0.1:{} (workspace {} -> {}). Close the window to end the session.",
@@ -513,6 +664,9 @@ pub struct FolderPlan {
     pub remember: bool,
     /// diagnose mode
     pub diagnose: Option<Arc<Diagnose>>,
+    /// M016: the window is shown / the IDE page has loaded (the launch writes its timing lines there)
+    pub on_shown: Option<WindowHook>,
+    pub on_ready: Option<WindowHook>,
 }
 
 /// Start the IDE server, relay, bridge and tunnel inside `session`, run the window on this thread until
@@ -526,7 +680,24 @@ pub fn run_parts(
     info: Arc<Mutex<PartsInfo>>,
     folder: FolderPlan,
 ) -> PartsRun {
-    let FolderPlan { restore, remember: remember_folder, diagnose } = folder;
+    run_parts_with(session, dist, control, log, probe, info, folder, None)
+}
+
+/// [`run_parts`] with the early parts (link pipe, IDE server) already started beside the self-test: only the
+/// gated steps (relay, bridge, tunnel, window) run here. A failed early step is returned as the failure of
+/// the start, after its parts were undone.
+#[allow(clippy::too_many_arguments)]
+pub fn run_parts_with(
+    session: &Session,
+    dist: &Path,
+    control: Arc<WindowControl>,
+    log: Arc<NetLog>,
+    probe: WindowProbe,
+    info: Arc<Mutex<PartsInfo>>,
+    folder: FolderPlan,
+    early: Option<EarlyParts>,
+) -> PartsRun {
+    let FolderPlan { restore, remember: remember_folder, diagnose, on_shown, on_ready } = folder;
     let mut flow = Flow {
         session,
         dist: dist.to_path_buf(),
@@ -546,11 +717,28 @@ pub fn run_parts(
         restore,
         remember_folder,
         diagnose: diagnose.clone(),
+        on_shown,
+        on_ready,
     };
     let mut undo = UndoStack::default();
-    let started = match diagnose {
-        None => run_steps(&mut flow, &mut undo, &start_steps()),
-        Some(d) => run_steps_timed(&mut flow, &mut undo, &start_steps(), &mut |name, took, ok| {
+    let all = start_steps();
+    let mut steps: &[(&'static str, StepFn<Flow<'_>>)] = &all;
+    if let Some(mut e) = early {
+        if let Some(f) = e.failure.take() {
+            return PartsRun { started: Err(f), teardown: e.undo.run(), ide_port: 0, proxy_port: 0 };
+        }
+        undo = std::mem::take(&mut e.undo);
+        flow.link_pipe = std::mem::take(&mut e.link_pipe);
+        flow.token = std::mem::take(&mut e.token);
+        flow.server_pipe = std::mem::take(&mut e.server_pipe);
+        flow.server = e.server.take();
+        steps = &all[EARLY_STEPS.len()..];
+    }
+    let mut timing = |name: &str, took: Duration, ok: bool| {
+        if matches!(name, "relay" | "bridge" | "tunnel") {
+            crate::launch_timing::record(name, took);
+        }
+        if let Some(d) = &diagnose {
             let ok = if ok { "" } else { " (failed)" };
             if name == "window" {
                 // this step runs until the window is closed
@@ -558,13 +746,13 @@ pub fn run_parts(
             } else {
                 d.step(&format!("{name}{ok}"), took);
             }
-        }),
+        }
     };
+    let started = run_steps_timed(&mut flow, &mut undo, steps, &mut timing);
     let (ide_port, proxy_port) = (flow.ide_port, flow.proxy_port);
     drop(flow);
     PartsRun { started, teardown: undo.run(), ide_port, proxy_port }
 }
-
 /// Seed the `sbx-shell` MCP entry and the global rule for Antigravity (M009 Step 6b) and the agent
 /// environment facts (M010 Step 7b, `[agents] environment_facts`) before the IDE server starts. The
 /// server exe is the staged `tools\code-sbx-probe.exe` (the sandbox can run it, cannot write it).
@@ -589,12 +777,20 @@ pub(crate) fn seed_agent_files(dist: &Path, drive_root: &str, environment_facts:
 
 /// The IDE network log: a file (with the F5 rotation: the previous launch's log is kept as .1, the one before as
 /// .2, the new launch starts empty) only in diagnose mode; otherwise no file at all.
+#[cfg(test)]
 pub(crate) fn net_log_for(log_file: &Path, diagnose: bool) -> Arc<NetLog> {
-    if !diagnose {
-        return NetLog::with_cap(None, crate::netutil::IDE_NET_LOG_CAP);
+    let log = NetLog::with_cap(None, crate::netutil::IDE_NET_LOG_CAP);
+    if diagnose {
+        attach_net_log_file(&log, log_file);
     }
+    log
+}
+
+/// Diagnose mode: the rotated `ide-net.log` joins a log that so far lives in memory only (it is built before the
+/// session start, because the link pipe starts beside the launch self-test).
+fn attach_net_log_file(log: &NetLog, log_file: &Path) {
     crate::netutil::rotate_session_log(log_file);
-    NetLog::with_cap(Some(log_file), crate::netutil::IDE_NET_LOG_CAP)
+    log.attach_file(log_file, crate::netutil::IDE_NET_LOG_CAP);
 }
 
 /// Start everything, show the window, and tear everything down when it closes.
@@ -613,15 +809,30 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     // F2 (6b): the old workspace\.ignore is removed on every launch, before the sandbox runs anything
     let ignore_note = crate::seed::remove_old_workspace_ignore(dist);
     let diag = opts.diagnose.clone();
+    let control = opts.control.clone();
+    // M016: the IDE network log and the parts info exist before the session, because the link pipe and the IDE
+    // server start beside the launch self-test (in diagnose mode the log's file is attached after the session
+    // start, when `data\` has its permissions)
+    let net_log = NetLog::with_cap(None, crate::netutil::IDE_NET_LOG_CAP);
+    let info = Arc::new(Mutex::new(PartsInfo::default()));
+    let early_in = EarlyInput { dist: dist.to_path_buf(), control: control.clone(), log: net_log.clone(), info: info.clone() };
     let t_session = std::time::Instant::now();
-    let mut session = Session::start(&sopts)
+    // the checks run in parallel and the link pipe + IDE server start beside them; relay, bridge, tunnel, window,
+    // watchers and everything else wait behind the gate (`Session::start_gated` returns only when EVERY check passed)
+    let (started, _items) = Session::start_gated(
+        &sopts,
+        |ctx, progress| start_early(ctx, progress, &early_in),
+        |mut early: EarlyParts| early.undo(),
+    );
+    let (mut session, early) = started
         .map_err(|error| OpenError { step: "session".into(), error, teardown_problems: Vec::new() })?;
     if let Some(d) = &diag {
-        d.step("session (recovery, launch self-test)", t_session.elapsed());
+        d.step("session (recovery, launch self-test, IDE server)", t_session.elapsed());
         // after the session start: `data\` has its permissions now, the folder inherits them
         if let Err(e) = d.open_folder() {
             eprintln!("code-sbx diagnose: {e}");
         }
+        attach_net_log_file(&net_log, &data_dir.join(NET_LOG_FILE));
     }
     println!(
         "code-sbx: launch self-test passed ({} checks). Workspace {} -> {}",
@@ -632,15 +843,10 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     if let Err(e) = write_last_workspace(&data_dir, &session.workspace) {
         eprintln!("code-sbx: could not remember the workspace: {e}");
     }
-    let t_seed = std::time::Instant::now();
-    seed_agent_files(dist, &session.drive_root, session.environment_facts);
-    if let Some(d) = &diag {
-        d.step("agent files seeded", t_seed.elapsed());
-    }
     // the folder argument is the workspace ROOT (mapped to the drive), not the folder the IDE has open: the stored
     // folder comes back whenever this launch's root is the root it belongs to (load compares the roots)
+    let t_after = std::time::Instant::now();
     let restore = lastfolder::load(&data_dir, &session.workspace);
-    let control = opts.control.clone();
     let hook_control = control.clone();
     session.watch_console_events(Arc::new(move || hook_control.close()));
 
@@ -695,24 +901,48 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         &session.limits,
         crate::job::physical_memory(),
     ));
+    let timing_log = security_log.clone();
     session.job.start_limit_reports(crate::job::limit_report_sink(security_log, warnings.notice_fn()));
 
     // M012 Step 1B: network decisions (window, bridge, tunnel, broker) are written only in diagnose mode; a normal
     // run keeps them in memory only and creates no ide-net.log (an old one is left as it is)
-    let log_file = data_dir.join(NET_LOG_FILE);
-    let net_log = net_log_for(&log_file, diag.is_some());
     if let Some(d) = &diag {
         net_log.set_tee_urls_reduced(d.net_copy());
-        d.step("watcher, sweeper and limits started", t_seed.elapsed());
+        d.step("watcher, sweeper and limits started", t_after.elapsed());
     }
-    let parts = run_parts(
+    // M016: the timing line goes to security.log when the window is shown, the page line when the IDE page loaded
+    let timer = crate::launch_timing::current().unwrap_or_else(crate::launch_timing::begin);
+    let on_shown: WindowHook = {
+        let (timer, log, diag) = (timer.clone(), timing_log.clone(), diag.clone());
+        Arc::new(move || {
+            log.log(&format!("{} {}", crate::netutil::local_stamp(), timer.line(timer.elapsed())));
+            if let Some(d) = &diag {
+                for l in timer.detail_lines() {
+                    d.note(&l);
+                }
+            }
+        })
+    };
+    let on_ready: WindowHook = {
+        let (timer, log) = (timer.clone(), timing_log);
+        Arc::new(move || {
+            log.log(&format!(
+                "{} {} IDE page loaded {} after the start",
+                crate::netutil::local_stamp(),
+                crate::launch_timing::PAGE_PREFIX,
+                crate::launch_timing::fmt_duration(timer.elapsed())
+            ));
+        })
+    };
+    let parts = run_parts_with(
         &session,
         dist,
         control,
         net_log,
         WindowProbe::default(),
-        Arc::new(Mutex::new(PartsInfo::default())),
-        FolderPlan { restore, remember: true, diagnose: diag.clone() },
+        info,
+        FolderPlan { restore, remember: true, diagnose: diag.clone(), on_shown: Some(on_shown), on_ready: Some(on_ready) },
+        Some(early),
     );
     let (started, ide_port, proxy_port) = (parts.started, parts.ide_port, parts.proxy_port);
     // stopped before the session ends (the sweeper first: its desktop handle goes with the teardown);
@@ -782,11 +1012,20 @@ fn wait_unless_closing(control: &WindowControl, d: Duration) -> bool {
 /// transient (`quiet::classify`) is returned at once. Returns the last result and the number of attempts.
 pub(crate) fn run_open_quietly(opts: &OpenOptions) -> (Result<OpenOutcome, OpenError>, u32) {
     let dist = opts.dist_root.as_path();
+    let t_repair = std::time::Instant::now();
     crate::quiet::silent_repair(dist);
+    crate::launch_timing::record("repair", t_repair.elapsed());
     let t0 = std::time::Instant::now();
     crate::quiet::retry_loop(
         &crate::quiet::RetryPolicy::default(),
-        |_| run_open(opts),
+        |n| {
+            if n > 1 {
+                if let Some(t) = crate::launch_timing::current() {
+                    t.new_attempt();
+                }
+            }
+            run_open(opts)
+        },
         |e| crate::quiet::classify(&e.step, &e.error, &e.teardown_problems),
         || t0.elapsed(),
         |n, e, delay| {
@@ -804,7 +1043,9 @@ pub(crate) fn run_open_quietly(opts: &OpenOptions) -> (Result<OpenOutcome, OpenE
 fn start_once(dist_root: &Path, args: &OpenArgs) -> Option<i32> {
     use crate::quiet::{Choice, DialogKind, FailureClass, FailureInfo};
     // M015 Step 1: the start screen comes first; it closes when the IDE window is shown or the launch fails
+    let timer = crate::launch_timing::begin();
     crate::startscreen::start(dist_root);
+    timer.record("screen", timer.elapsed());
     let mut opts = OpenOptions::new(dist_root);
     opts.folder = args.folder.clone();
     opts.accept_host_changes = args.accept_host_changes;
@@ -943,6 +1184,74 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn the_early_steps_start_no_window_or_network_path_and_the_gated_ones_come_after_them() {
+        let all: Vec<&str> = start_steps().iter().map(|(n, _)| *n).collect();
+        let joined: Vec<&str> = EARLY_STEPS.iter().chain(GATED_STEPS.iter()).copied().collect();
+        assert_eq!(all, joined, "the step order is: early steps, then the gated ones");
+        // what must wait for every check: the network path and the window
+        for gated in ["relay", "bridge", "tunnel", "window"] {
+            assert!(GATED_STEPS.contains(&gated), "{gated} must be behind the gate");
+            assert!(!EARLY_STEPS.contains(&gated), "{gated} must not start beside the checks");
+        }
+        assert_eq!(EARLY_STEPS, ["link pipe", "IDE server"]);
+    }
+
+    #[test]
+    fn a_failed_check_undoes_the_early_parts_in_reverse_order_and_nothing_behind_the_gate_starts() {
+        use crate::launch_check::CheckItem;
+        use crate::launch_par::{Job, run_gated};
+        let order: Rc<RefCell<Vec<String>>> = Rc::default();
+        let mut early = EarlyParts::default();
+        for name in ["link pipe", "IDE server"] {
+            let o = order.clone();
+            early.undo.push(name, move || {
+                o.borrow_mut().push(name.to_string());
+                Ok(format!("{name} stopped"))
+            });
+        }
+        assert_eq!(early.started(), ["link pipe", "IDE server"]);
+        let gated_ran = Rc::new(RefCell::new(false));
+        let g = gated_ran.clone();
+        let jobs = vec![Job {
+            name: "probe.run",
+            run: Box::new(|| vec![CheckItem { name: "probe.clipboard_ole_focus".into(), ok: false, detail: "open".into() }]),
+        }];
+        let err = run_gated(
+            jobs,
+            Duration::from_secs(20),
+            |_| early,
+            move |_, _| {
+                *g.borrow_mut() = true; // relay, bridge, tunnel, window would start here
+                String::new()
+            },
+            |_, mut e, err| {
+                let outcomes = e.undo();
+                assert!(teardown_problems(&outcomes).is_empty(), "the early parts are undone cleanly");
+                err
+            },
+        );
+        assert!(err.starts_with("launch self-test FAILED: probe.clipboard_ole_focus (open)"), "{err}");
+        assert!(!*gated_ran.borrow(), "nothing behind the gate may start after a failed check");
+        assert_eq!(*order.borrow(), ["IDE server", "link pipe"], "reverse order, like every undo");
+        // an isolation item stays an isolation failure for the M015 classifier (never retried)
+        assert_eq!(crate::quiet::classify("session", &err, &[]), crate::quiet::FailureClass::Isolation);
+    }
+
+    #[test]
+    fn a_failed_early_step_is_the_start_failure_and_its_parts_are_undone() {
+        let mut early = EarlyParts::default();
+        early.undo.push("link pipe", || Ok("link pipe closed".to_string()));
+        early.failure = Some(StepFailure { step: "IDE server", error: "IDE server did not listen within 60s: ".into() });
+        assert_eq!(early.failure().map(|f| f.step), Some("IDE server"));
+        // a transient server failure is classified like it was before the server started beside the checks
+        let f = early.failure().unwrap();
+        assert_eq!(crate::quiet::classify(f.step, &f.error, &[]), crate::quiet::FailureClass::Transient);
+        let out = early.undo();
+        assert_eq!(out.len(), 1);
+        assert!(early.started().is_empty());
     }
 
     #[test]

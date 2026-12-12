@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::jsonc::extract_string_field;
 use crate::reh_patch::{WEBVIEW_PRE_DIR, WEBVIEW_PRE_FILES, verify_webview_pre_files};
 
-pub const AUMID: &str = "Ihsan.CodeSbx";
+pub const AUMID: &str = "Ihsan.CodeSbx.App";
 pub const WINDOW_TITLE: &str = "code-sbx";
 /// Request filter of the webview hosts (S26g).
 pub const CDN_FILTER: &str = "https://*.vscode-cdn.net/*";

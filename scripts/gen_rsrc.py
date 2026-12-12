@@ -51,7 +51,7 @@ def build_version_string(key: str, val: str) -> bytes:
 
 
 def build_version_info(brand: dict[str, str], exe_name: str) -> bytes:
-    ver_str = brand.get("version", "0.1.2")
+    ver_str = brand.get("version", "0.1.3")
     parts = [int(p) for p in ver_str.split(".")[:4]]
     while len(parts) < 4:
         parts.append(0)

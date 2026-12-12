@@ -17,7 +17,7 @@ use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG
 
 use crate::env_block::sandbox_home_dir;
 use crate::seed::seed_ide_settings;
-use crate::session::{BackgroundProcess, Session};
+use crate::session::{BackgroundProcess, Session, SpawnCtx};
 use crate::join_win32_args;
 
 /// Node's `realpath` lstats every ancestor (`D:\` ...), which the container may not read; these
@@ -123,6 +123,21 @@ impl IdeServer {
     /// Like [`start`](Self::start) with extra environment variables for the server and, through it,
     /// for the terminals and extensions it starts (the H22 link pipe name).
     pub fn start_with_env(session: &Session, dist_root: &Path, extra_env: &[(&str, &str)]) -> Result<Self, String> {
+        Self::start_in(&session.spawn_ctx()?, dist_root, extra_env, &|| {}, &|| false)
+    }
+
+    /// [`start_with_env`](Self::start_with_env) for work that runs while the launch checks still run (M016, no
+    /// [`Session`] yet). `before_spawn` runs right before the server process is created (the launch waits there
+    /// for the network check, so the broker's counters see only that check); `cancel` is polled while waiting for
+    /// the server to listen and ends the wait early (a launch check failed).
+    pub fn start_in(
+        session: &SpawnCtx,
+        dist_root: &Path,
+        extra_env: &[(&str, &str)],
+        before_spawn: &dyn Fn(),
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        let t_start = Instant::now();
         let paths = ServerPaths::new(dist_root);
         for f in [&paths.node, &paths.main_js] {
             if !f.is_file() {
@@ -157,9 +172,11 @@ impl IdeServer {
         let ps_integration = ps_integration.to_string_lossy().into_owned();
         let mut env: Vec<(&str, &str)> = vec![("NODE_OPTIONS", NODE_OPTIONS), (crate::seed::PS_INTEGRATION_ENV, &ps_integration)];
         env.extend_from_slice(extra_env);
+        before_spawn();
         let proc = session.spawn_background(&paths.node, &cmdline, Path::new(&session.drive_root), &env)?;
         me.proc = Some(Arc::new(proc));
-        me.wait_ready()?;
+        me.wait_ready(cancel)?;
+        crate::launch_timing::record("server", t_start.elapsed());
         Ok(me)
     }
 
@@ -167,13 +184,16 @@ impl IdeServer {
         s.replace(&self.token, "<token>")
     }
 
-    fn wait_ready(&self) -> Result<(), String> {
+    fn wait_ready(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         let proc = self.proc.as_ref().ok_or("server not started")?;
         let until = Instant::now() + READY_TIMEOUT;
         loop {
             let out = proc.output_text();
             if out.contains(READY_MARK) {
                 return Ok(());
+            }
+            if cancel() {
+                return Err("the start was cancelled: a launch check failed".to_string());
             }
             if let Some(code) = proc.exit_code() {
                 return Err(format!(

@@ -84,7 +84,7 @@ More in [Your projects](#your-projects).
 | "code-sbx did not open because a safety check did not pass." | The launch self-test found that one of its isolation checks did not pass. code-sbx never retries this and never starts the IDE after it. | Restart Windows. If it keeps happening, press **Details**, write the report and see [Reporting a bug](#reporting-a-bug). |
 | code-sbx does not start and shows nothing | Rare: the start failed before any window could show. | Run `.\code-sbx.exe report` and see [Reporting a bug](#reporting-a-bug). |
 
-**Repairs happen by themselves.** Before every start code-sbx quietly repairs what an earlier crash (power loss, a killed process) may have left: the window-station access entry, a stale drive letter and label, and stale crash files. You do not need to run anything. It writes what it found only to `data\security.log` and shows nothing, apart from the start screen's "removing leftovers" line. It never removes the AppContainer profile; only `cleanup-host --profile` does.
+**Repairs happen by themselves.** Before every start code-sbx quietly repairs what an earlier crash (power loss, a killed process) may have left: the window-station access entry, a stale drive letter and label, and stale crash files. You do not need to run anything. It writes what it found only to `data\security.log` and shows nothing, apart from the start screen's "checking previous session" line. It never removes the AppContainer profile; only `cleanup-host --profile` does.
 
 **A calm message instead of an error box.** If a start fails, code-sbx first retries a temporary problem (for example Windows' window station that is missing for a moment, or a local port or the proxy that did not start) by itself for up to about a minute; the start screen says "waiting for Windows". Only a problem that stays gets one dialog with plain words and three buttons:
 
@@ -340,7 +340,7 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 
 | What | Result |
 | :--- | :--- |
-| Start until the IDE page has loaded | about 8.1 s (first start after setup: 10.3 s). About 7 s of this is the launch self-test, which checks the isolation before anything runs. Extensions can still be starting after the page has loaded. |
+| Start until the IDE page has loaded | about 5.8 s; the window is visible after about 5.0 s (median of 10 warm starts, release build, same PC and conditions as above; v0.1.2 needed about 8.1 s). What changed: the start-up checks now run partly in parallel and one wait was shortened. All safety checks still run on every start. About 4.2 s of the time is the launch self-test, which checks the isolation before anything runs. Extensions can still be starting after the page has loaded. |
 | Close until a new session can start | about 2.8 s |
 | Python CPU benchmark, inside the sandbox vs directly on the PC | 5.58 s vs 5.55 s (+0.5 %) |
 | 2,000 small files (4 KB each), inside vs directly: write / read | +6 % / +3 % |

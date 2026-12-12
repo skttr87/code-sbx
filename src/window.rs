@@ -48,7 +48,7 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitial
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext};
 use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
 use windows_sys::Win32::UI::Shell::{SHCreateMemStream, SetCurrentProcessExplicitAppUserModelID};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -173,6 +173,9 @@ pub struct WindowControl {
     pub theme_history: Mutex<Vec<Look>>,
     /// what the IDE page has open (from its URL), last seen
     pub open_target: Mutex<Option<Target>>,
+    /// M016: run once when the window is shown / when the IDE page has loaded (the launch timing lines)
+    shown_hook: Mutex<Option<WindowHookFn>>,
+    ready_hook: Mutex<Option<WindowHookFn>>,
     /// M010 Step 3: the newest banner script for the IDE document that has not been delivered yet (host-made,
     /// never page input)
     banner: Mutex<Option<String>>,
@@ -187,6 +190,9 @@ pub struct WindowControl {
     #[cfg(test)]
     pub opened: Mutex<Vec<String>>,
 }
+
+/// A one-shot callback of the launch for a window event.
+pub type WindowHookFn = Box<dyn FnOnce() + Send>;
 
 /// DevTools and the default context menus of the main webview, read back after they were switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +227,8 @@ impl WindowControl {
             #[cfg(test)]
             theme_history: Mutex::new(Vec::new()),
             open_target: Mutex::new(None),
+            shown_hook: Mutex::new(None),
+            ready_hook: Mutex::new(None),
             banner: Mutex::new(None),
             #[cfg(test)]
             test_intent: AtomicBool::new(true),
@@ -229,6 +237,30 @@ impl WindowControl {
             #[cfg(test)]
             opened: Mutex::new(Vec::new()),
         })
+    }
+
+    /// M016: `f` runs once, on the window thread, when the window is shown.
+    pub fn set_shown_hook(&self, f: WindowHookFn) {
+        *self.shown_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// M016: `f` runs once, on the window thread, when the IDE page has loaded.
+    pub fn set_ready_hook(&self, f: WindowHookFn) {
+        *self.ready_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn fire_shown(&self) {
+        let f = self.shown_hook.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(f) = f {
+            f();
+        }
+    }
+
+    fn fire_ready(&self) {
+        let f = self.ready_hook.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     /// H22: queue a validated link for the confirmation dialog (any thread). Err = why it was dropped
@@ -717,20 +749,71 @@ struct PropVariant {
 const VT_LPWSTR: u16 = 31;
 const FMTID_APP_USER_MODEL: GUID = guid(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3);
 
-/// Window property System.AppUserModel.ID (pid 5) = AUMID.
+/// The relaunch properties of the taskbar button (propkey.h, System.AppUserModel.*): RelaunchCommand (pid 2),
+/// RelaunchIconResource (pid 3), RelaunchDisplayNameResource (pid 4). The command needs the display name.
+/// Built from the full path of the running exe: `("<exe>"`, `<exe>,-1`, `code-sbx)`; icon resource id 1.
+pub fn relaunch_strings(exe: &Path) -> (String, String, String) {
+    let p = crate::strip_verbatim_prefix(exe).to_string_lossy().into_owned();
+    (format!("\"{p}\""), format!("{p},-1"), "code-sbx".to_string())
+}
+
+/// The AppUserModelID to use: `AUMID`; in DEBUG builds only, `CODESBX_TEST_AUMID` = another id, or `none` = no
+/// explicit id at all (neither process nor window property, no relaunch properties). Release builds never read it.
+fn effective_aumid() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("CODESBX_TEST_AUMID") {
+        return if v == "none" { None } else { Some(v) };
+    }
+    Some(AUMID.to_string())
+}
+
+unsafe fn set_prop_string(store: Ptr, pid: u32, text: &str) -> HRESULT {
+    unsafe {
+        let w = to_wide(text);
+        let v = PropVariant { vt: VT_LPWSTR, reserved: [0; 3], ptr: w.as_ptr(), extra: 0 };
+        let key = PropertyKey { fmtid: FMTID_APP_USER_MODEL, pid };
+        (vt::<PropertyStoreVtbl>(store).set_value)(store, &key, &v)
+    }
+}
+
+/// Window properties System.AppUserModel.ID (pid 5) = AUMID, plus the relaunch command, icon and name so the
+/// Windows 11 taskbar shows the code-sbx icon for the button. A relaunch property that fails is not fatal.
 unsafe fn set_window_aumid(hwnd: HWND) -> HRESULT {
     unsafe {
+        let Some(aumid) = effective_aumid() else {
+            return 0;
+        };
         let mut store: Ptr = null_mut();
         let hr = SHGetPropertyStoreForWindow(hwnd, &IID_PROPERTY_STORE, &mut store);
         if hr < 0 || store.is_null() {
             return hr;
         }
-        let w = to_wide(AUMID);
-        let v = PropVariant { vt: VT_LPWSTR, reserved: [0; 3], ptr: w.as_ptr(), extra: 0 };
-        let key = PropertyKey { fmtid: FMTID_APP_USER_MODEL, pid: 5 };
-        let hr = (vt::<PropertyStoreVtbl>(store).set_value)(store, &key, &v);
+        let hr = set_prop_string(store, 5, &aumid);
+        if let Ok(exe) = std::env::current_exe() {
+            let (cmd, icon, name) = relaunch_strings(&exe);
+            // the display name first: RelaunchCommand is ignored without it
+            let _ = set_prop_string(store, 4, &name);
+            let _ = set_prop_string(store, 3, &icon);
+            let _ = set_prop_string(store, 2, &cmd);
+        }
         (vt::<Unknown>(store).release)(store);
         hr
+    }
+}
+
+/// WM_SETICON big and small, at the sizes of the window's DPI (the class icons alone leave the taskbar blank).
+unsafe fn set_window_icons(hwnd: HWND, ico: Option<&Path>) {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        let m = |i| if dpi == 0 { GetSystemMetrics(i) } else { GetSystemMetricsForDpi(i, dpi) };
+        let big = load_icon(ico, m(SM_CXICON), m(SM_CYICON));
+        let small = load_icon(ico, m(SM_CXSMICON), m(SM_CYSMICON));
+        if !big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big as isize);
+        }
+        if !small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small as isize);
+        }
     }
 }
 
@@ -1777,13 +1860,17 @@ unsafe fn on_navigation_completed(_sender: usize, args: Ptr) {
                     wlog(&format!("probe script started hr=0x{:08X}", hr as u32));
                 }
             }
-            ctx(|c| {
+            let ctl = ctx(|c| {
                 if ok != 0 {
                     c.ctl.ready.store(true, Ordering::SeqCst);
                 } else {
                     c.ctl.nav_failed.store(true, Ordering::SeqCst);
                 }
+                c.ctl.clone()
             });
+            if ok != 0 {
+                ctl.fire_ready(); // M016: the page line (first load only)
+            }
             if ok != 0 {
                 // a banner that arrived before the page was ready goes out now
                 PostMessageW(HWND_MAIN.get(), WM_APP_BANNER, 0, 0);
@@ -2218,7 +2305,10 @@ type RuntimeVersion = unsafe extern "system" fn(PCWSTR, *mut PWSTR) -> HRESULT;
 unsafe fn run(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Path, files: CdnFiles) -> Result<(), String> {
     unsafe {
         // identity of the process (taskbar grouping, jump list) before any window exists
-        let hr = SetCurrentProcessExplicitAppUserModelID(to_wide(AUMID).as_ptr());
+        let hr = match effective_aumid() {
+            Some(id) => SetCurrentProcessExplicitAppUserModelID(to_wide(&id).as_ptr()),
+            None => 0,
+        };
         if hr < 0 {
             return Err(format!("SetCurrentProcessExplicitAppUserModelID failed (hr=0x{:08X})", hr as u32));
         }
@@ -2330,6 +2420,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
             // a close (or a failed part) was requested before the window existed
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
+        set_window_icons(hwnd, opts.icon.as_deref());
         let hr = set_window_aumid(hwnd);
         if hr < 0 {
             wlog(&format!("window AppUserModelID property failed hr=0x{:08X}", hr as u32));
@@ -2340,6 +2431,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
+        opts.control.fire_shown(); // M016: the timing line
         crate::startscreen::close(); // M015: the IDE window is shown
         SetTimer(hwnd, TIMER_TITLE, TITLE_SWITCH_MS, None);
         SetTimer(hwnd, TIMER_INPUT, SAMPLE_IDLE_MS, None);
@@ -2426,7 +2518,11 @@ mod host_tests {
     fn title_constants_and_timer_ids() {
         assert_eq!(TITLE_INITIAL, "code-sbx by Ihsan");
         assert_eq!(WINDOW_TITLE, "code-sbx");
-        assert_eq!(AUMID, "Ihsan.CodeSbx");
+        assert_eq!(AUMID, "Ihsan.CodeSbx.App");
+        let (cmd, icon, name) = relaunch_strings(Path::new(r"\\?\D:\Program Files\code-sbx\code-sbx.exe"));
+        assert_eq!(cmd, r#""D:\Program Files\code-sbx\code-sbx.exe""#);
+        assert_eq!(icon, r"D:\Program Files\code-sbx\code-sbx.exe,-1");
+        assert_eq!(name, "code-sbx");
         let ids = [1usize, TIMER_THEME, TIMER_TITLE, TIMER_FOLDER];
         for (i, a) in ids.iter().enumerate() {
             for b in &ids[i + 1..] {

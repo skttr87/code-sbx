@@ -36,9 +36,9 @@ use crate::env_block::build_sandbox_env_block;
 use crate::host::{ConsentMode, ensure_host_consent_and_register};
 use crate::job::SandboxJob;
 use crate::launch_check::{
-    CheckItem, ProbeExpect, ProbeItem, failure_summary, host_masks, judge_host_masks, judge_probe,
-    parse_probe_output,
+    CheckItem, ProbeExpect, ProbeItem, host_masks, judge_host_masks, judge_probe, parse_probe_output,
 };
+use crate::launch_par::{Job, Progress};
 use crate::workspace::resolve_target_workspace;
 use crate::token::{
     GROUP_ENABLED, GROUP_LOGON_ID, GROUP_USE_FOR_DENY_ONLY, create_restricted_token, token_groups,
@@ -49,6 +49,8 @@ use crate::{OwnedHandle, join_win32_args, last_win32_error, to_wide};
 /// Name of the probe copy inside `tools\` (the sandbox can already read `tools\`).
 pub const PROBE_EXE_NAME: &str = "code-sbx-probe.exe";
 const PROBE_TIMEOUT_SECS: u64 = 30;
+/// Safety net of the parallel runner: longer than the probe (30 s) and the network check (60 s) end by themselves.
+const CHECKS_TIMEOUT: Duration = Duration::from_secs(PROBE_TIMEOUT_SECS * 2 + 15);
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 /// Most output of the launch probe that is kept (more is read and dropped).
 const PROBE_OUTPUT_CAP: usize = 1024 * 1024;
@@ -479,27 +481,87 @@ fn start_network(
 
 /// The in-sandbox half of the launch check (`netcheck.rs`): proxy reachable, a private CONNECT answered 403 without
 /// the broker opening an outbound socket, and (Proxy mode) a direct connect to a public literal refused with 10013.
-#[allow(clippy::too_many_arguments)]
-fn net_self_check(
-    job: &SandboxJob,
-    token: &OwnedHandle,
-    ac: &OwnedSid,
-    lp_desktop: &str,
-    env: &[u16],
-    exe: &Path,
-    cwd: &Path,
-    net: &crate::netguard::NetHandle,
-) -> Vec<CheckItem> {
+fn net_self_check(e: &CheckEnv, net: &crate::netguard::NetHandle) -> Vec<CheckItem> {
     use crate::netbroker::Stats;
+    let t = Instant::now();
+    let ac = match crate::appcontainer::sid_from_string(&e.ac_sid) {
+        Ok(a) => a,
+        Err(err) => return vec![CheckItem { name: "net.check".into(), ok: false, detail: err }],
+    };
+    let exe = e.probe_exe.as_path();
     let mode = if net.mode() == crate::netmode::NetMode::Proxy { "proxy" } else { "product" };
     let cmdline = join_win32_args(&[exe.to_string_lossy().as_ref(), crate::netcheck::NETCHECK_ARG, &net.port().to_string(), mode]);
     let stats = net.stats();
     let before = Stats::get(&stats.outbound_attempts);
-    let ran = run_captured(job, token, ac, lp_desktop, exe, &cmdline, cwd, env, PROBE_TIMEOUT_SECS * 2, |_| Ok(()));
+    let ran = run_captured(
+        &e.job, &e.token, &ac, &e.lp_desktop, exe, &cmdline, Path::new(&e.drive_root), &e.env, PROBE_TIMEOUT_SECS * 2, |_| Ok(()),
+    );
     let after = Stats::get(&stats.outbound_attempts);
+    crate::launch_timing::record("net", t.elapsed());
     match ran {
         Err(e) => vec![CheckItem { name: "net.check".into(), ok: false, detail: e }],
         Ok((code, out)) => crate::netcheck::judge(crate::netcheck::parse_output(&out).as_ref(), net.mode(), (before, after), code),
+    }
+}
+
+// ------------------------------------------------------------------ parallel checks (M016)
+
+/// Everything one launch check needs to start a sandbox process, owned (so it can run on its own thread).
+struct CheckEnv {
+    job: Arc<SandboxJob>,
+    /// a duplicate of the session token handle
+    token: OwnedHandle,
+    ac_sid: String,
+    lp_desktop: String,
+    env: Vec<u16>,
+    dist: PathBuf,
+    probe_exe: PathBuf,
+    drive_root: String,
+    force_fail: Option<ProbeItem>,
+}
+
+/// Records the time since `.1` under the name `.0` when dropped (also on an early return).
+struct TimingOnDrop(&'static str, Instant);
+
+impl Drop for TimingOnDrop {
+    fn drop(&mut self) {
+        crate::launch_timing::record(self.0, self.1.elapsed());
+    }
+}
+
+/// `selftest` = the longest check (they started together); what the caller waited beyond that is `gate wait`.
+fn record_selftest(results: &[crate::launch_par::JobResult], start: Instant) {
+    let longest = results.iter().map(|r| r.took).max().unwrap_or_else(|| start.elapsed());
+    crate::launch_timing::record("selftest", longest);
+}
+
+/// What work started BEHIND the launch checks (the IDE server) may use: the session's job, token and
+/// desktop, but no [`Session`] (it does not exist until every check passed). It can start sandbox
+/// processes and nothing else: no window, no bridge, no tunnel.
+pub struct SpawnCtx {
+    pub job: Arc<SandboxJob>,
+    token: OwnedHandle,
+    ac_sid: String,
+    lp_desktop: String,
+    env_block: Vec<u16>,
+    pub drive_root: String,
+    /// `[agents] environment_facts` of `sandbox.toml`
+    pub environment_facts: bool,
+    /// the launch runs the network check beside the probe (the IDE server start waits for it)
+    pub has_net_check: bool,
+}
+
+impl SpawnCtx {
+    /// SID string of the AppContainer (host-side path of the container's named objects).
+    pub fn ac_sid_string(&self) -> Result<String, String> {
+        Ok(self.ac_sid.clone())
+    }
+
+    /// [`Session::spawn_background`] for a caller that has no session yet.
+    pub fn spawn_background(&self, exe: &Path, cmdline: &str, cwd: &Path, extra_env: &[(&str, &str)]) -> Result<BackgroundProcess, String> {
+        let ac = crate::appcontainer::sid_from_string(&self.ac_sid)?;
+        let env = crate::env_block::with_extra_vars(&self.env_block, extra_env);
+        spawn_background_in(&self.job, &self.token, &ac, &self.lp_desktop, &env, exe, cmdline, cwd)
     }
 }
 
@@ -642,6 +704,21 @@ impl Session {
     /// Like [`Session::start`], and also returns every launch self-test item that ran, so a
     /// report can list them when the launch was refused.
     pub fn start_reporting(opts: &SessionOptions) -> (Result<Self, String>, Vec<CheckItem>) {
+        let (res, items) = Self::start_gated(opts, |_, _| (), |()| Vec::new());
+        (res.map(|(s, ())| s), items)
+    }
+
+    /// M016: like [`Session::start_reporting`], and `early` runs on this thread while the launch checks run
+    /// in parallel in their own threads. `early` may start only what the [`SpawnCtx`] allows (sandbox
+    /// processes of the job); it must not open a window, a bridge, a tunnel or any network path. When every
+    /// check passed the session and what `early` returned come back; when one failed, `abort` undoes what
+    /// `early` started (before the session's own teardown) and the error names the failed items.
+    #[allow(clippy::type_complexity)]
+    pub fn start_gated<T>(
+        opts: &SessionOptions,
+        early: impl FnOnce(&SpawnCtx, &Arc<Progress>) -> T,
+        abort: impl FnOnce(T) -> Vec<UndoOutcome>,
+    ) -> (Result<(Self, T), String>, Vec<CheckItem>) {
         // First of all, before anything is read or changed: one session at a time. A refused
         // launch changes nothing. The lock outlives the undo run of a failed start.
         let lock = match SessionLock::acquire() {
@@ -650,11 +727,11 @@ impl Session {
         };
         let mut undo = UndoStack::default();
         let mut items = Vec::new();
-        let res = match Self::build(opts, &mut undo, &mut items) {
-            Ok(mut s) => {
+        let res = match Self::build(opts, &mut undo, &mut items, early, abort) {
+            Ok((mut s, t)) => {
                 s.undo = undo;
                 s._lock = Some(lock);
-                Ok(s)
+                Ok((s, t))
             }
             Err(e) => {
                 let problems = teardown_problems(&undo.run());
@@ -668,11 +745,14 @@ impl Session {
         (res, items)
     }
 
-    fn build(
+    fn build<T>(
         opts: &SessionOptions,
         undo: &mut UndoStack,
         items_out: &mut Vec<CheckItem>,
-    ) -> Result<Self, String> {
+        early: impl FnOnce(&SpawnCtx, &Arc<Progress>) -> T,
+        abort: impl FnOnce(T) -> Vec<UndoOutcome>,
+    ) -> Result<(Self, T), String> {
+        let t_build = Instant::now();
         let dist = opts.dist_root.as_path();
         let data_dir = dist.join("data");
         std::fs::create_dir_all(&data_dir)
@@ -703,6 +783,8 @@ impl Session {
         if !rec.errors.is_empty() {
             return Err(format!("drive recovery: {}", rec.errors.join("; ")));
         }
+        crate::launch_timing::record("recover", t_build.elapsed());
+        let mut lap = Instant::now();
 
         // 2. install location (refuses network and system folders), profile (H1) and grants
         crate::install_loc::enforce_install_location(dist)?;
@@ -740,6 +822,8 @@ impl Session {
         crate::cmdshim::stage_cmd_shim(dist, &probe_exe)?;
         // M011 6b: the bundled Python's product-owned sitecustomize.py (an existing install gets the current file)
         crate::setup::stage_sitecustomize(&dist.join("tools").join("python"))?;
+        crate::launch_timing::record("install", lap.elapsed());
+        lap = Instant::now();
 
         // 3. workspace drive letter + label
         let mut drive = DriveGuard::map(&workspace, &data_dir, &cfg.drive_letter)?;
@@ -749,6 +833,8 @@ impl Session {
             None => Ok(format!("{root_msg} unmapped, label removed")),
             Some(e) => Err(e),
         });
+        crate::launch_timing::record("drive", lap.elapsed());
+        lap = Instant::now();
 
         // 4. station (H19) + our desktop (H17)
         // M015 Step 2 test hook (debug builds only): a transient station failure at this point of the launch
@@ -767,6 +853,9 @@ impl Session {
             Ok(msg)
         });
 
+        crate::launch_timing::record("desktop", lap.elapsed());
+        lap = Instant::now();
+
         // 5. the one job
         let job = Arc::new(SandboxJob::create()?);
         let job_for_undo = Arc::clone(&job);
@@ -774,6 +863,8 @@ impl Session {
         // M4: memory and process limits (the sandbox flags stay), before the first process starts
         let limits = cfg.limits.resolve(crate::job::physical_memory());
         job.set_limits(&limits)?;
+        crate::launch_timing::record("job", lap.elapsed());
+        lap = Instant::now();
 
         // 5b. M012 Step 1A: network broker + in-sandbox proxy (both token modes) and the session proxy variables.
         // Pushed after the job step, so teardown stops the proxy watchdog before the job is terminated.
@@ -796,37 +887,80 @@ impl Session {
                 Err(e) => {
                     let items = vec![CheckItem { name: "net.broker_start".into(), ok: false, detail: e }];
                     items_out.clone_from(&items);
-                    return Err(format!("launch self-test FAILED: {}", failure_summary(&items)));
+                    return Err(format!("launch self-test FAILED: {}", crate::launch_check::failure_summary(&items)));
                 }
             }
         }
+        crate::launch_timing::record("net start", lap.elapsed());
+        crate::launch_timing::record("session", t_build.elapsed());
 
-        // 6. launch self-test, fail closed
-        crate::startscreen::status("checking isolation");
-        let mut items = Self::launch_self_test(
-            &job,
-            &token,
-            &ac,
-            &lp_desktop,
-            &env_block,
-            dist,
-            &probe_exe,
-            Path::new(&drive_root),
-            opts.forced(),
-        );
-        if let Some(h) = net.as_ref().filter(|_| items.iter().all(|i| i.ok)) {
-            items.extend(net_self_check(&job, &token, &ac, &lp_desktop, &env_block, &probe_exe, Path::new(&drive_root), h));
+        // 6. launch self-test, fail closed (M016: the independent checks run at the same time, and what is safe
+        // before their result (the IDE server) starts beside them; the gate below opens only when EVERY item passed)
+        crate::startscreen::status("checking isolation"); // earlier steps are done; the IDE server line may join it
+        let t_checks = Instant::now();
+        let check_env = Arc::new(CheckEnv {
+            job: job.clone(),
+            token: duplicate_handle(&token)?,
+            ac_sid: ac.to_string_sid()?,
+            lp_desktop: lp_desktop.clone(),
+            env: env_block.clone(),
+            dist: dist.to_path_buf(),
+            probe_exe: probe_exe.clone(),
+            drive_root: drive_root.clone(),
+            force_fail: opts.forced(),
+        });
+        let mut jobs = vec![Job {
+            name: "probe.run",
+            run: {
+                let e = check_env.clone();
+                Box::new(move || Self::launch_self_test(&e))
+            },
+        }];
+        if let Some(h) = net.clone() {
+            let e = check_env.clone();
+            jobs.push(Job { name: "net.check", run: Box::new(move || net_self_check(&e, &h)) });
         }
         // M015 Step 2 test hook (debug builds only): one open boundary item, as if the probe had read the clipboard
         if crate::quiet::forced_isolation() {
-            items.push(CheckItem { name: "probe.clipboard".into(), ok: false, detail: "open; forced by the test hook".into() });
+            jobs.push(Job {
+                name: "probe.clipboard",
+                run: Box::new(|| vec![CheckItem { name: "probe.clipboard".into(), ok: false, detail: "open; forced by the test hook".into() }]),
+            });
         }
+        let ctx = SpawnCtx {
+            job: job.clone(),
+            token: duplicate_handle(&token)?,
+            ac_sid: ac.to_string_sid()?,
+            lp_desktop: lp_desktop.clone(),
+            env_block: env_block.clone(),
+            drive_root: drive_root.clone(),
+            environment_facts,
+            has_net_check: net.is_some(),
+        };
+        let gated = crate::launch_par::run_gated(
+            jobs,
+            CHECKS_TIMEOUT,
+            |progress| early(&ctx, progress),
+            |results, t| Ok((results, t)),
+            |results, t, e| Err((results, t, e)),
+        );
+        let (results, early_value) = match gated {
+            Ok(x) => x,
+            Err((results, t, e)) => {
+                items_out.clone_from(&crate::launch_par::all_items(&results));
+                record_selftest(&results, t_checks);
+                crate::startscreen::end("checking isolation");
+                // what the early work started goes first, then the caller's undo runs the session's steps
+                let problems = teardown_problems(&abort(t));
+                return Err(if problems.is_empty() { e } else { format!("{e}; teardown problems: {}", problems.join("; ")) });
+            }
+        };
+        record_selftest(&results, t_checks);
+        crate::startscreen::end("checking isolation");
+        let items = crate::launch_par::all_items(&results);
         items_out.clone_from(&items);
-        if items.iter().any(|i| !i.ok) {
-            return Err(format!("launch self-test FAILED: {}", failure_summary(&items)));
-        }
 
-        Ok(Self {
+        Ok((Self {
             undo: UndoStack::default(),
             job,
             token,
@@ -844,25 +978,22 @@ impl Session {
             limits,
             net,
             _lock: None,
-        })
+        }, early_value))
     }
 
     /// Host-side AccessCheck plus the in-sandbox probe. Never panics; every problem is an item.
-    #[allow(clippy::too_many_arguments)]
-    fn launch_self_test(
-        job: &SandboxJob,
-        token: &OwnedHandle,
-        ac: &OwnedSid,
-        lp_desktop: &str,
-        env: &[u16],
-        dist: &Path,
-        probe_exe: &Path,
-        cwd: &Path,
-        force_fail: Option<ProbeItem>,
-    ) -> Vec<CheckItem> {
+    fn launch_self_test(e: &CheckEnv) -> Vec<CheckItem> {
         let item = |name: &str, ok: bool, detail: String| CheckItem { name: name.into(), ok, detail };
         let mut items = Vec::new();
-
+        let t_probe = Instant::now();
+        let (job, token, lp_desktop, env, dist, probe_exe, force_fail) =
+            (&*e.job, &e.token, e.lp_desktop.as_str(), e.env.as_slice(), e.dist.as_path(), e.probe_exe.as_path(), e.force_fail);
+        let cwd = Path::new(&e.drive_root);
+        let ac = match crate::appcontainer::sid_from_string(&e.ac_sid) {
+            Ok(a) => a,
+            Err(err) => return vec![item("probe.run", false, err)],
+        };
+        let ac = &ac;
 
         let canary = match Canary::create(&dist.join("data")) {
             Ok(c) => c,
@@ -883,6 +1014,8 @@ impl Session {
         // read while the probe is still suspended, before it runs any code.
         let host_items: std::cell::RefCell<Vec<CheckItem>> = std::cell::RefCell::new(Vec::new());
         let host_check = |child: &SpawnedProcess| -> Result<(), String> {
+            let t_ac = Instant::now();
+            let _ac_timing = TimingOnDrop("host.accesscheck", t_ac);
             let mut v = host_items.borrow_mut();
             let mut raw: HANDLE = null_mut();
             let ok = unsafe { OpenProcessToken(child.process.as_raw(), TOKEN_QUERY | TOKEN_DUPLICATE, &raw mut raw) };
@@ -902,6 +1035,17 @@ impl Session {
         };
         let ran = run_captured(job, token, ac, lp_desktop, probe_exe, &cmdline, cwd, env, PROBE_TIMEOUT_SECS, host_check);
         items.extend(host_items.into_inner());
+        crate::launch_timing::record("probe", t_probe.elapsed());
+        if let Ok((_, out)) = &ran {
+            // the probe's own sub-timings (its own line; the result parser never sees it)
+            for (k, ms) in crate::launch_timing::parse_probe_timing(out) {
+                match k.as_str() {
+                    "ole" => crate::launch_timing::record("probe.ole", Duration::from_millis(ms)),
+                    "ole_da1" | "ole_verdict" | "ole_close" => crate::launch_timing::record(&format!("probe.{k}"), Duration::from_millis(ms)),
+                    _ => {}
+                }
+            }
+        }
         match ran {
             Err(e) => items.push(item("probe.run", false, e)),
             Ok((code, out)) => match parse_probe_output(&out) {
@@ -967,6 +1111,20 @@ impl Session {
     /// SID string of the AppContainer (used in the host-side path of the container's named objects).
     pub fn ac_sid_string(&self) -> Result<String, String> {
         self.ac.to_string_sid()
+    }
+
+    /// A [`SpawnCtx`] of this running session (a duplicate of the token handle).
+    pub fn spawn_ctx(&self) -> Result<SpawnCtx, String> {
+        Ok(SpawnCtx {
+            job: self.job.clone(),
+            token: duplicate_handle(&self.token)?,
+            ac_sid: self.ac.to_string_sid()?,
+            lp_desktop: self.lp_desktop.clone(),
+            env_block: self.env_block.clone(),
+            drive_root: self.drive_root.clone(),
+            environment_facts: self.environment_facts,
+            has_net_check: false,
+        })
     }
 
     /// Start a long-lived process (not the interactive shell) as a root of the session job, on our

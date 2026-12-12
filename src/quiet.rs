@@ -315,13 +315,26 @@ pub fn log_line(dist_root: &Path, text: &str) {
 
 // ------------------------------------------------------------------ silent self-repair
 
+/// The first start-screen line (the silent repair of what an earlier session may have left).
+pub const PREVIOUS_SESSION_LINE: &str = "checking previous session";
+
+/// Whether the repair changed something (an item found and removed); a clean run, a report-only item or a dry
+/// run is not "repaired".
+pub fn repaired_something(items: &[crate::cleanup::CleanupItem]) -> bool {
+    use crate::cleanup::ItemState;
+    items.iter().any(|i| matches!(i.state, ItemState::Removed | ItemState::RemovedUnverified))
+}
+
 /// Before every start: the safe `cleanup-host` repairs (crash recovery of the H19 ACE, stale drive mappings and
 /// labels, stale crash files). Nothing is printed; findings go to `data\security.log`. The AppContainer profile
 /// and `host-changes.log` are never touched. While a session holds the lock nothing is repaired (the launch
 /// itself then refuses).
 pub fn silent_repair(dist_root: &Path) {
-    crate::startscreen::status("removing leftovers");
-    match crate::cleanup::run_silent_repair(dist_root) {
+    crate::startscreen::status(PREVIOUS_SESSION_LINE);
+    let result = crate::cleanup::run_silent_repair(dist_root);
+    // the line ends "... repaired" when something was found and fixed, else "... done" (and before the next step starts)
+    crate::startscreen::end_repaired(PREVIOUS_SESSION_LINE, result.as_ref().is_ok_and(|i| repaired_something(i)));
+    match result {
         Ok(items) => {
             let found: Vec<String> = items
                 .iter()
@@ -465,6 +478,28 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     const NO_PROBLEMS: &[String] = &[];
+
+    #[test]
+    fn the_previous_session_line_says_repaired_only_when_something_was_fixed() {
+        use crate::cleanup::{CleanupItem, ItemState};
+        let item = |s| CleanupItem { name: "x".into(), state: s, detail: String::new() };
+        assert!(!repaired_something(&[]));
+        assert!(!repaired_something(&[item(ItemState::Clean), item(ItemState::ReportOnly), item(ItemState::Found)]));
+        assert!(repaired_something(&[item(ItemState::Clean), item(ItemState::Removed)]));
+        assert!(repaired_something(&[item(ItemState::RemovedUnverified)]));
+        // the lines keep the real order and keep "repaired" when the next step starts
+        let mut m = crate::startscreen::StatusModel::new();
+        m.step(PREVIOUS_SESSION_LINE);
+        m.end_as(PREVIOUS_SESSION_LINE, crate::startscreen::LineState::Repaired);
+        m.step("checking isolation");
+        m.begin("starting IDE server");
+        m.end("starting IDE server");
+        m.step("opening window");
+        assert_eq!(
+            m.display(9),
+            ["checking previous session ... repaired", "checking isolation ... done", "starting IDE server ... done", "opening window ..."]
+        );
+    }
 
     #[test]
     fn every_known_transient_message_is_transient_and_only_for_its_step() {

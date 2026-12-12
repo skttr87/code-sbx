@@ -176,6 +176,24 @@ impl NetLog {
         Arc::new(Self { file: Mutex::new(file), recent: Mutex::new(VecDeque::new()), tee: Mutex::new(None), tee_reduce: Default::default() })
     }
 
+    /// From now on the lines also go to the file `path` (rolled once beyond `cap` bytes); the lines kept in memory
+    /// so far are written first. For a log that was created before its folder was ready (M016: the launch builds
+    /// the IDE network log before the session start).
+    pub fn attach_file(&self, path: &Path, cap: u64) {
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let f = LogFile::open(path);
+        let size = std::fs::metadata(path).map_or(0, |m| m.len());
+        let earlier: Vec<String> = self.recent.lock().map(|r| r.iter().cloned().collect()).unwrap_or_default();
+        if let Ok(mut g) = self.file.lock() {
+            *g = LogFile { path: Some(path.to_path_buf()), file: f, size, cap };
+            for l in &earlier {
+                g.write_line(l);
+            }
+        }
+    }
+
     /// From now on every line is also written to `other` (diagnose mode; `other` must not tee back).
     pub fn set_tee(&self, other: Option<Arc<NetLog>>) {
         if let Ok(mut t) = self.tee.lock() {

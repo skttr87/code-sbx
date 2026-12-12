@@ -51,6 +51,9 @@ const CLIPBOARD_FORMATS: [u32; 4] = [1, 2, 13, 15];
 const CONPTY_FLAGS: u32 = 0x2 | 0x4;
 /// The xterm focus-in report.
 const FOCUS_IN: &[u8] = b"\x1b[I";
+/// How long the first wait for the console's DA1 query lasts. A console that is ready later still gets the
+/// focus-in report again before the verdict starts and every 600 ms inside the (unchanged) verdict window.
+const DA1_WAIT_MS: u64 = 400;
 /// The device attributes request OpenConsole sends at start (DA1) and an xterm-like answer.
 const DA1_QUERY: &[u8] = b"\x1b[c";
 const DA1_REPLY: &[u8] = b"\x1b[?1;2c";
@@ -64,6 +67,12 @@ const E_ACCESSDENIED: u32 = 0x8007_0005;
 const OLE_CHECK_SECS: u64 = 15;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_TIMEOUT: u32 = 1460;
+/// M016 timing of the OLE check parts in ms (da1 wait, verdict loop, console close); printed on the timing line only.
+static OLE_PARTS_MS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn ole_part(i: usize, t: Instant) {
+    OLE_PARTS_MS[i].store(t.elapsed().as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+}
 
 #[link(name = "ole32")]
 extern "system" {
@@ -340,8 +349,13 @@ fn ole_focus_inner(conpty_dir: Option<&str>) -> Result<Outcome, u32> {
     // OpenConsole asks the terminal for its attributes (DA1, ESC [ c) before it connects a client: answer like
     // a terminal would, as xterm.js does for the IDE terminal
     let mut early: Vec<u8> = Vec::new();
-    answer_da1(&out_r, &in_w, &mut early, Duration::from_secs(3));
+    let t_da1 = Instant::now();
+    answer_da1(&out_r, &in_w, &mut early, Duration::from_millis(DA1_WAIT_MS));
+    ole_part(0, t_da1);
+    // (re)send the focus-in report: a console that became ready only now must still see it
+    write_focus_in(in_w.0);
 
+    let t_verdict = Instant::now();
     let verdict = (|| -> Result<Outcome, u32> {
         let exe = std::env::current_exe().map_err(|_| ERROR_FILE_NOT_FOUND)?;
         let mut cmd = to_wide(&crate::join_win32_args(&[exe.to_string_lossy().as_ref(), PROBE_OLE_ARG]));
@@ -408,6 +422,8 @@ fn ole_focus_inner(conpty_dir: Option<&str>) -> Result<Outcome, u32> {
         result
     })();
 
+    ole_part(1, t_verdict);
+    let t_close = Instant::now();
     // closing a pseudo console can wait for output to be drained: do it on a thread, bounded
     let (h_pc, r_raw) = (hpc, out_r.0 as usize);
     std::mem::forget(out_r);
@@ -425,6 +441,7 @@ fn ole_focus_inner(conpty_dir: Option<&str>) -> Result<Outcome, u32> {
         let _ = tx.send(());
     });
     let _ = rx.recv_timeout(Duration::from_secs(3));
+    ole_part(2, t_close);
     drop(in_w);
     verdict
 }
@@ -439,15 +456,31 @@ pub fn ole_focus_check(conpty_dir: Option<&str>) -> Outcome {
 
 /// Run all attempts and print the result line. Exit code 0 when everything was blocked.
 pub fn run(args: &[String]) -> i32 {
+    let t_all = Instant::now();
     let (clip, formats) = read_clipboard();
+    let (winsta0, default_desktop) = (open_winsta0(), open_default_desktop());
+    // the OLE route check is by far the longest item (a console, a child and its retries)
+    let t_ole = Instant::now();
+    let ole = ole_focus_check(args.get(1).map(String::as_str));
+    let ole_ms = t_ole.elapsed().as_millis();
     let items = vec![
-        (ProbeItem::Winsta0, open_winsta0()),
-        (ProbeItem::DefaultDesktop, open_default_desktop()),
+        (ProbeItem::Winsta0, winsta0),
+        (ProbeItem::DefaultDesktop, default_desktop),
         (ProbeItem::Clipboard, clip),
-        (ProbeItem::ClipboardOleFocus, ole_focus_check(args.get(1).map(String::as_str))),
+        (ProbeItem::ClipboardOleFocus, ole),
         (ProbeItem::Canary, read_canary(args.first().map(String::as_str))),
     ];
     println!("{}", format_probe_line(&items, &gather_info(formats)));
+    // M016: the probe's own timing, on a line of its own (milliseconds; the host's result parser ignores it)
+    let part = |i: usize| OLE_PARTS_MS[i].load(std::sync::atomic::Ordering::SeqCst);
+    println!(
+        "{} ole={ole_ms} rest={} ole_da1={} ole_verdict={} ole_close={}",
+        crate::launch_timing::PROBE_TIMING_PREFIX,
+        t_all.elapsed().as_millis().saturating_sub(ole_ms),
+        part(0),
+        part(1),
+        part(2)
+    );
     let all_ok = items.iter().all(|(i, o)| match (i, o) {
         (ProbeItem::Canary, Outcome::Blocked(e)) => *e == 5,
         _ => o.passes(*i),

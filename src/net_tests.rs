@@ -54,7 +54,7 @@ impl Rig {
             crate::setup::install_python(&dist, &py_tar).expect("install python");
         }
         if git {
-            let git_zip = root.join(".tmp").join("s24").join("dl").join(crate::download::MINGIT_ASSET.filename);
+            let git_zip = root.join(".tmp").join("m005-cache").join(crate::download::MINGIT_ASSET.filename);
             crate::setup::install_mingit_core(&dist, &git_zip).expect("install git");
         }
         let st = Station::open_session().unwrap();

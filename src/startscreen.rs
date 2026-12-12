@@ -149,6 +149,8 @@ pub fn panel_paths(scale: f32) -> [Vec<(f32, f32)>; 2] {
 pub enum LineState {
     Running,
     Done,
+    /// finished, and something was found and fixed on the way (the silent repair)
+    Repaired,
 }
 
 /// The status lines: plain short words. Starting a step finishes the one before it.
@@ -162,10 +164,32 @@ impl StatusModel {
         Self::default()
     }
 
-    /// A new step starts: the running one is done.
+    /// A new step starts: every running one is done (steps that ran side by side end together here).
     pub fn step(&mut self, text: &str) {
-        self.finish();
+        for l in &mut self.lines {
+            if l.1 == LineState::Running {
+                l.1 = LineState::Done;
+            }
+        }
         self.lines.push((text.trim().to_string(), LineState::Running));
+    }
+
+    /// M016: a step starts while others keep running (the launch checks and the IDE server start side by
+    /// side); nothing is finished.
+    pub fn begin(&mut self, text: &str) {
+        self.lines.push((text.trim().to_string(), LineState::Running));
+    }
+
+    /// M016: the running step `text` is done (the others keep their state). Unknown text: nothing.
+    pub fn end(&mut self, text: &str) {
+        self.end_as(text, LineState::Done);
+    }
+
+    /// The running step `text` is done and shows `state` (`Repaired` = it found and fixed something).
+    pub fn end_as(&mut self, text: &str, state: LineState) {
+        if let Some(l) = self.lines.iter_mut().find(|l| l.1 == LineState::Running && l.0 == text.trim()) {
+            l.1 = state;
+        }
     }
 
     /// The running step is done.
@@ -188,6 +212,7 @@ impl StatusModel {
             .map(|(t, s)| match s {
                 LineState::Running => format!("{t} ..."),
                 LineState::Done => format!("{t} ... done"),
+            LineState::Repaired => format!("{t} ... repaired"),
             })
             .collect()
     }
@@ -652,10 +677,29 @@ pub fn start_with(opts: StartOptions) {
     }
 }
 
-/// A launch step starts (the one before is done). No-op when the start screen is not running.
+/// A launch step starts (the ones before are done). No-op when the start screen is not running.
 pub fn status(text: &str) {
+    update(|m| m.step(text));
+}
+
+/// M016: a step starts and the running ones keep running (checks and IDE server side by side).
+pub fn begin(text: &str) {
+    update(|m| m.begin(text));
+}
+
+/// M016: the step `text` (started with [`begin`]) is done.
+pub fn end(text: &str) {
+    update(|m| m.end(text));
+}
+
+/// The step `text` is done; `repaired` = it found and fixed something ("... repaired" instead of "... done").
+pub fn end_repaired(text: &str, repaired: bool) {
+    update(|m| m.end_as(text, if repaired { LineState::Repaired } else { LineState::Done }));
+}
+
+fn update(f: impl FnOnce(&mut StatusModel)) {
     if let Some(r) = screen().as_ref() {
-        r.shared.model.lock().unwrap_or_else(|e| e.into_inner()).step(text);
+        f(&mut r.shared.model.lock().unwrap_or_else(|e| e.into_inner()));
         let h = r.shared.hwnd.load(Ordering::SeqCst);
         if h != 0 {
             // SAFETY: posting to a window handle is safe even when the window is gone
@@ -988,14 +1032,32 @@ mod tests {
     }
 
     #[test]
+    fn steps_that_run_side_by_side_are_shown_together_and_end_one_by_one() {
+        let mut m = StatusModel::new();
+        m.step("checking previous session");
+        m.step("checking isolation");
+        m.begin("starting IDE server");
+        assert_eq!(m.display(9), ["checking previous session ... done", "checking isolation ...", "starting IDE server ..."]);
+        m.end("starting IDE server");
+        m.end("no such step");
+        assert_eq!(m.display(9), ["checking previous session ... done", "checking isolation ...", "starting IDE server ... done"]);
+        m.end("checking isolation");
+        m.begin("again");
+        // a plain step ends everything still running
+        m.step("opening window");
+        assert_eq!(m.display(9).iter().filter(|l| l.ends_with("...")).count(), 1);
+        assert_eq!(m.display(1), ["opening window ..."]);
+    }
+
+    #[test]
     fn the_status_model_finishes_the_step_before_and_shows_the_newest_lines() {
         let mut m = StatusModel::new();
         assert!(m.display(5).is_empty());
-        m.step("removing leftovers");
-        assert_eq!(m.display(5), ["removing leftovers ..."]);
+        m.step("checking previous session");
+        assert_eq!(m.display(5), ["checking previous session ..."]);
         m.step("  checking isolation ");
         m.step("starting IDE server");
-        assert_eq!(m.display(5), ["removing leftovers ... done", "checking isolation ... done", "starting IDE server ..."]);
+        assert_eq!(m.display(5), ["checking previous session ... done", "checking isolation ... done", "starting IDE server ..."]);
         assert_eq!(m.display(2), ["checking isolation ... done", "starting IDE server ..."]);
         assert_eq!(m.lines()[2].1, LineState::Running);
         m.finish();
@@ -1085,7 +1147,7 @@ mod tests {
         let out = Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp").join("m015-splash");
         let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("branding").join("icon.ico");
         let mut m = StatusModel::new();
-        for l in ["checking isolation", "removing leftovers", "preparing the sandbox", "starting IDE server"] {
+        for l in ["checking isolation", "checking previous session", "preparing the sandbox", "starting IDE server"] {
             m.step(l);
         }
         std::fs::create_dir_all(&out).unwrap();
@@ -1105,7 +1167,7 @@ mod tests {
             icon_file: Some(ico),
         });
         assert!(wait_shown(Duration::from_secs(5)));
-        for l in ["checking isolation", "removing leftovers", "preparing the sandbox", "starting IDE server"] {
+        for l in ["checking isolation", "checking previous session", "preparing the sandbox", "starting IDE server"] {
             status(l);
             std::thread::sleep(Duration::from_millis(600));
         }

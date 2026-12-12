@@ -26,6 +26,8 @@ pub mod job;
 pub mod jsonc;
 pub mod lastfolder;
 pub mod launch_check;
+pub mod launch_par;
+pub mod launch_timing;
 pub mod link;
 pub mod logout;
 pub mod logs;
