@@ -67,7 +67,7 @@ More in [Your projects](#your-projects).
 - **node and npm.** npm is not shipped. The terminal's PATH holds Git, Python and Windows folders only, so `node`, `npm` and `rg` are not found by name there.
 - **Agents.** Install an agent extension (for example Claude Code or Antigravity) from Open VSX in the IDE's Extensions view and sign in with the paste-code flow (the sign-in page opens in your normal browser after you confirm).
 - **One window at a time.** Only one code-sbx session runs at a time. Close the window to end the session; everything inside is ended with it.
-- **Limits.** By default a warning appears when everything inside uses 50% of your PC's memory (at least 2560 MB) or when 150 processes run. A program that asks for more than 75% of your memory (at least 4096 MB) gets an out-of-memory error, and no new program starts while 500 processes run. You can change this in `sandbox.local.toml` (see [Folders and logs](#folders-and-logs)).
+- **Limits.** By default a warning appears when everything inside uses 50% of your PC's memory (at least 2560 MB) or when 150 processes run. A program that asks for more than 75% of your memory (at least 4096 MB) gets an out-of-memory error, and no new program starts while 500 processes run. You can change this in `sandbox.local.toml` (see [Settings](#settings)).
 
 ### Troubleshooting
 
@@ -211,6 +211,31 @@ Every start runs crash recovery and a launch self-test first. The self-test chec
 
 <br>
 
+## Settings
+
+`sandbox.toml` in the code-sbx folder lists every setting with its default. Put your changes in `sandbox.local.toml` next to it (create it if it does not exist); updates never overwrite that file. Use the same section names, for example:
+
+```toml
+[agents]
+environment_facts = false
+```
+
+Changes apply at the next start.
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `[agents] environment_facts` | `true` | At every start, code-sbx gives the AI agents a short list of facts about the sandbox (for example that "Access is denied" outside the workspace drive is expected, that the clipboard cannot be read, and how to install tools). Claude Code reads it from its own rules file, Antigravity and Gemini CLI from a marked block in their `GEMINI.md`; your own text there stays unchanged. In a test with Claude Code, the agent explained sandbox errors correctly in 35 of 35 runs with the facts and in 15 of 35 without, at about the same token use. Set to `false` to turn it off; the file and the block are removed at the next start. |
+| `[identity] git_name`, `git_email` | empty | The name and email that Git uses for your commits inside the sandbox. Empty: Git's own setting applies. |
+| `[workspace] drive_letter` | `"X"` | The drive letter of your workspace inside the sandbox. If it is in use, code-sbx tries `Z:` and then letters downward. |
+| `[window] title_bar` | `"auto"` | Title bar colours: `"auto"` (follows the IDE theme), `"dark"`, `"light"` or `"system"`. |
+| `[watcher] end_repeat_offenders` | `true` | A program inside that opens a second system message box within 60 seconds is ended. Set to `false` to only show the warning. |
+| `[compat] cmd_shim` | `true` | Works around a `cmd.exe` crash inside the sandbox when Node, npm and similar tools redirect output. Set to `false` if a tool misbehaves with it. |
+| `[limits] memory_warn`, `memory_max`, `processes_warn`, `processes_max` | `"50%"`, `"75%"`, `150`, `500` | Memory and process limits for everything inside the sandbox together (see "Limits" in [Everyday tips](#everyday-tips)). Memory takes MB (`8192`) or a percentage in quotes (`"50%"`); `0` turns a limit off. |
+
+An unknown or misspelled setting is ignored with a warning.
+
+<br>
+
 ## Network
 
 How it works:
@@ -247,7 +272,7 @@ All paths are inside the code-sbx folder:
 - `tools\`: the installed components (read-only for the sandbox).
 - `.cache\`: the downloaded archives (kept, so setup can reinstall without downloading).
 - `branding\`: icon and brand files.
-- `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it.
+- `sandbox.toml`: settings. Put your own changes in `sandbox.local.toml`; updates never overwrite it (see [Settings](#settings)).
 
 Logs:
 
