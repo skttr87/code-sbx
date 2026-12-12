@@ -116,6 +116,11 @@ pub trait HostState {
     fn delete_profile_and_log(&self) -> Result<Vec<String>, String>;
 }
 
+/// "nothing to recover" with or without a suffix such as " (the session station does not exist right now)".
+fn is_nothing_to_recover(m: &str) -> bool {
+    m.starts_with(NOTHING_TO_RECOVER)
+}
+
 fn ace_items(env: &dyn HostState, opts: CleanupOptions, out: &mut Vec<CleanupItem>) {
     const NAME: &str = "H19 station ACE";
     let n = match env.ace_count() {
@@ -126,7 +131,7 @@ fn ace_items(env: &dyn HostState, opts: CleanupOptions, out: &mut Vec<CleanupIte
         // stale crash files without an ACE are deleted by the recovery itself
         if !opts.dry_run {
             match env.recover_ace() {
-                Ok(m) if m == NOTHING_TO_RECOVER => {}
+                Ok(m) if is_nothing_to_recover(&m) => {}
                 Ok(m) if m.starts_with(desktop::STALE_RECREATED) => {
                     return out.push(CleanupItem::new(NAME, ItemState::Info, m));
                 }
@@ -534,6 +539,18 @@ mod tests {
         let f = Fake { aces: 1, ace_msg: "leftover ACE removed (w); no crash file, not verified".into(), ..Fake::default() };
         let items = run_cleanup(&f, REAL);
         assert_eq!(items[0].state, ItemState::RemovedUnverified);
+    }
+
+    #[test]
+    fn nothing_to_recover_with_a_suffix_is_clean() {
+        let f = Fake {
+            ace_msg: "nothing to recover (the session station does not exist right now)".into(),
+            ..Fake::default()
+        };
+        let items = run_cleanup(&f, REAL);
+        assert_eq!(items[0].state, ItemState::Clean);
+        assert!(is_nothing_to_recover("nothing to recover"));
+        assert!(!is_nothing_to_recover("leftover ACE removed (w)"));
     }
 
     #[test]

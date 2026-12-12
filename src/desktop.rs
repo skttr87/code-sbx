@@ -7,6 +7,9 @@
 //! error path; a panic aborts, the next launch or `cleanup-host` repairs) closes the desktop, removes the ACE only when no `code-sbx-*` desktop remains, verifies
 //! the station is byte-identical to the snapshot and only then deletes the crash files.
 //! Only this station's DACL is ever written; WinSta0 is never touched.
+//! Windows itself never creates that station (Chromium based apps do). At launch, when it is missing,
+//! code-sbx creates it the same way (H28): the access list of WinSta0 is copied, never the token's
+//! default list.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -27,9 +30,9 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TokenDefaultDacl,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CloseWindowStation, CreateDesktopW, EnumDesktopsW,
-    EnumWindowStationsW, GetProcessWindowStation, GetThreadDesktop, HDESK, HWINSTA, OpenDesktopW, OpenWindowStationW,
-    SetProcessWindowStation, SetThreadDesktop,
+    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW, EnumDesktopsW,
+    EnumWindowStationsW, GetProcessWindowStation, GetThreadDesktop, GetUserObjectInformationW, HDESK, HWINSTA,
+    OpenDesktopW, OpenWindowStationW, SetProcessWindowStation, SetThreadDesktop,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentThreadId, ReleaseMutex, WaitForSingleObject,
@@ -355,6 +358,106 @@ fn find_station<'a>(names: &'a [String], wanted: &str) -> Option<&'a String> {
     names.iter().find(|n| n.eq_ignore_ascii_case(wanted))
 }
 
+/// WinSta0's access list must have at least this many entries before it may be copied (standard
+/// Windows 11: 17).
+const MIN_WINSTA0_ACES: usize = 10;
+
+/// Why creating the station from WinSta0's access list is refused; `None` = fine to create.
+fn winsta0_dacl_refusal(ace_count: usize, only_default_entries: bool) -> Option<String> {
+    if ace_count < MIN_WINSTA0_ACES {
+        return Some(format!(
+            "WinSta0's access list has only {ace_count} entries (fewer than {MIN_WINSTA0_ACES}); the station is not created"
+        ));
+    }
+    if only_default_entries {
+        return Some("WinSta0's access list holds only default entries; the station is not created".into());
+    }
+    None
+}
+
+/// A created station is kept only when its name is the wanted one.
+fn created_name_ok(created: &str, wanted: &str) -> bool {
+    created.eq_ignore_ascii_case(wanted)
+}
+
+/// Teardown: our station operations failed and the wanted name is no longer listed, so Windows removed
+/// the station and the ACE went with it. A name that is still listed is a real problem.
+fn station_removed_by_windows(op_failed: bool, name_listed: bool) -> bool {
+    op_failed && !name_listed
+}
+
+/// EnumDesktopsW returns FALSE with no error set for a station that has no desktop at all (S47);
+/// that is an empty list, not a failure. Any other FALSE is a failure.
+fn enum_desktops_failed(ret: BOOL, names_empty: bool, last_error: u32) -> bool {
+    ret == 0 && !(names_empty && last_error == 0)
+}
+
+fn station_name_listed(wanted: &str) -> bool {
+    let mut names: Vec<String> = Vec::new();
+    if unsafe { EnumWindowStationsW(Some(on_name), (&raw mut names) as LPARAM) } == 0 {
+        return true; // cannot tell: never hide a problem
+    }
+    find_station(&names, wanted).is_some()
+}
+
+fn object_name(h: HANDLE) -> Result<String, String> {
+    let mut buf = [0u16; 256];
+    let mut need = 0u32;
+    if unsafe { GetUserObjectInformationW(h, 2, buf.as_mut_ptr().cast(), (buf.len() * 2) as u32, &raw mut need) } == 0 {
+        return Err(format!("GetUserObjectInformationW(UOI_NAME) error {}", err()));
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..n]))
+}
+
+/// H28: create the session station like Chromium based apps do: `CreateWindowStationW(NULL, ...)` with
+/// WinSta0's access list (DACL only, read-only) as the security descriptor. Never NULL attributes and
+/// never the token's default list. Refuses when that list looks unusual or the name is not `wanted`.
+fn create_session_station(dist_root: &Path, wanted: &str) -> Result<Station, String> {
+    let w0 = to_wide("WinSta0");
+    let ws = unsafe { OpenWindowStationW(w0.as_ptr(), 0, READ_CONTROL) };
+    if ws.is_null() {
+        return Err(format!("OpenWindowStationW(WinSta0, READ_CONTROL) error {}", err()));
+    }
+    let d = read_dacl(ws);
+    unsafe { CloseWindowStation(ws) };
+    let d = d?;
+    let count = usize::from(unsafe { (*d.acl).AceCount });
+    let size = unsafe { (*d.acl).AclSize };
+    let only_default = station_has_only_default_entries(&acl_keys(d.acl)?, &token_default_keys()?);
+    if let Some(why) = winsta0_dacl_refusal(count, only_default) {
+        return Err(why);
+    }
+    let mut abs: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let abs_p = (&raw mut abs).cast();
+    if unsafe { InitializeSecurityDescriptor(abs_p, 1) } == 0
+        || unsafe { SetSecurityDescriptorDacl(abs_p, 1, d.acl, 0) } == 0
+    {
+        return Err(format!("building the station descriptor failed, error {}", err()));
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: abs_p,
+        bInheritHandle: 0,
+    };
+    let h = unsafe { CreateWindowStationW(null(), 0, STATION_ACCESS, &sa) };
+    if h.is_null() {
+        return Err(format!("CreateWindowStationW error {}", err()));
+    }
+    let mut st = Station { handle: h, name: String::new() }; // closes the handle on every refusal below
+    st.name = object_name(h)?;
+    if !created_name_ok(&st.name, wanted) {
+        return Err(format!("the created station is named {}, not {wanted}; closed again", st.name));
+    }
+    log(
+        dist_root,
+        "H28_STATION_CREATE",
+        &st.name,
+        &format!("created from WinSta0's access list ({size} B, {count} ACEs); closed with the session"),
+    );
+    Ok(st)
+}
+
 impl Station {
     pub fn handle(&self) -> HWINSTA {
         self.handle
@@ -367,7 +470,7 @@ impl Station {
     }
 
     /// Open the current session's `Service-0x<luid>$` station; `Ok(None)` when it does not exist
-    /// (Windows destroys it when its last handle closes and recreates it on demand). Fails when
+    /// (it lives only while some process holds a handle; Chromium based apps create it). Fails when
     /// WRITE_DAC is not granted; nothing is created or changed.
     pub fn try_open_session() -> Result<Option<Self>, String> {
         let wanted = Self::wanted_name()?;
@@ -400,12 +503,23 @@ impl Station {
         })
     }
 
-    /// Launch path: open the session's station, polling for a short time when it is missing. code-sbx
-    /// never creates the station (a station made with our token's default access list breaks user32
-    /// start-up in the sandbox, 0xC0000142); a station that stays missing refuses the launch.
-    pub fn open_session_waiting(timeout: Duration) -> Result<Self, String> {
+    /// Launch path only (H28): open the session's station; when it is missing, create it the way
+    /// Chromium based apps do, with WinSta0's access list copied (a station made with the token's
+    /// default list breaks user32 start-up in the sandbox, 0xC0000142, so that is never used). If the
+    /// creation is refused (unexpected WinSta0 list, wrong name), poll for `timeout` as a fallback and
+    /// then refuse the launch. Read-only paths use [`Self::try_open_session`] and never create.
+    pub fn open_or_create_session(dist_root: &Path, timeout: Duration) -> Result<Self, String> {
         let wanted = Self::wanted_name()?;
-        wait_for_station(Self::try_open_session, timeout, Duration::from_millis(100), &wanted)
+        if let Some(s) = Self::try_open_session()? {
+            return Ok(s);
+        }
+        match create_session_station(dist_root, &wanted) {
+            Ok(s) => Ok(s),
+            Err(why) => {
+                log(dist_root, "H28_STATION_REFUSED", &wanted, &why);
+                wait_for_station(Self::try_open_session, timeout, Duration::from_millis(100), &wanted)
+            }
+        }
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         Snapshot::read(self.handle)
@@ -414,8 +528,11 @@ impl Station {
     /// Names of all desktops in the station.
     pub fn desktop_names(&self) -> Result<Vec<String>, String> {
         let mut v: Vec<String> = Vec::new();
-        if unsafe { EnumDesktopsW(self.handle, Some(on_name), (&raw mut v) as LPARAM) } == 0 {
-            return Err(format!("EnumDesktopsW({}) error {}", self.name, err()));
+        unsafe { windows_sys::Win32::Foundation::SetLastError(0) };
+        let ret = unsafe { EnumDesktopsW(self.handle, Some(on_name), (&raw mut v) as LPARAM) };
+        let e = err();
+        if enum_desktops_failed(ret, v.is_empty(), e) {
+            return Err(format!("EnumDesktopsW({}) error {e}", self.name));
         }
         Ok(v)
     }
@@ -641,7 +758,7 @@ impl AceGuard {
     /// Check WRITE_DAC (by opening), recover a leftover ACE, save the snapshot and crash files,
     /// then add exactly one ACE.
     pub fn attach(dist_root: &Path) -> Result<Self, String> {
-        let station = Station::open_session_waiting(STATION_WAIT)?;
+        let station = Station::open_or_create_session(dist_root, STATION_WAIT)?;
         let _lock = Lock::take()?;
         if station.count_ours()? > 0 {
             let r = recover_locked(dist_root, &station)?;
@@ -684,10 +801,41 @@ impl AceGuard {
     /// crash files only after that check passes. After closing handles the desktops vanish a moment
     /// later, so this polls (up to 3 s) before deciding. The guard stays armed until the ACE is
     /// removed and verified gone, so `Drop` retries after a failure (also a failed lock wait).
+    ///
+    /// When our station operations fail and Windows has removed the station (its name is no longer
+    /// listed for about a second), the ACE went with it: the crash files are deleted and this is Ok.
     pub fn release(&mut self) -> Result<String, String> {
         if !self.armed {
             return Ok("already released".into());
         }
+        match self.release_inner() {
+            Ok(m) => Ok(m),
+            Err(e) => {
+                if !self.station_gone() {
+                    return Err(e);
+                }
+                let name = self.station.name.clone();
+                remove_files(&crash_paths(&host_state_dir(&self.dist_root), &name));
+                self.armed = false;
+                let msg = "station was removed by Windows; the ACE went with it".to_string();
+                log(&self.dist_root, "H19_GONE", &name, &format!("{msg} (first error: {e})"));
+                Ok(msg)
+            }
+        }
+    }
+
+    /// The wanted name stays unlisted for ~1 s (checked every 100 ms); a listed name ends the wait.
+    fn station_gone(&self) -> bool {
+        for _ in 0..10 {
+            if !station_removed_by_windows(true, station_name_listed(&self.station.name)) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    fn release_inner(&mut self) -> Result<String, String> {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while self.station.code_desktops()? > 0 && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1016,6 +1164,40 @@ mod tests {
         flagged.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 1]);
         assert!(station_has_only_default_entries(&[ace_key(&flagged)], &default[..1]));
     }
+    #[test]
+    fn winsta0_copy_refusal_rules() {
+        assert!(winsta0_dacl_refusal(17, false).is_none());
+        assert!(winsta0_dacl_refusal(10, false).is_none());
+        let few = winsta0_dacl_refusal(9, false).unwrap();
+        assert!(few.contains("only 9 entries"), "{few}");
+        assert!(winsta0_dacl_refusal(0, false).is_some());
+        assert!(winsta0_dacl_refusal(17, true).unwrap().contains("only default entries"));
+    }
+
+    #[test]
+    fn enum_desktops_false_with_no_error_and_no_names_is_an_empty_list() {
+        assert!(!enum_desktops_failed(1, false, 0));
+        assert!(!enum_desktops_failed(1, true, 0));
+        assert!(!enum_desktops_failed(0, true, 0), "no desktops: FALSE and error 0");
+        assert!(enum_desktops_failed(0, true, 5), "real error");
+        assert!(enum_desktops_failed(0, false, 0), "names seen but FALSE: not trusted");
+        assert!(enum_desktops_failed(0, true, 183));
+    }
+
+    #[test]
+    fn created_station_name_must_match() {
+        assert!(created_name_ok("Service-0x0-CDCAF$", "service-0x0-cdcaf$"));
+        assert!(!created_name_ok("Service-0x0-cdcae$", "Service-0x0-cdcaf$"));
+        assert!(!created_name_ok("WinSta0", "Service-0x0-cdcaf$"));
+    }
+
+    #[test]
+    fn release_treats_only_an_unlisted_station_as_gone() {
+        assert!(station_removed_by_windows(true, false));
+        assert!(!station_removed_by_windows(true, true), "still listed: a real problem");
+        assert!(!station_removed_by_windows(false, false));
+    }
+
     /// Read-only: no code-sbx desktop and no copy of our ACE remain in the session's station.
     #[test]
     #[ignore = "host: H19"]

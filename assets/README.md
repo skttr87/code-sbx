@@ -74,7 +74,7 @@ More in [Your projects](#your-projects).
 | Problem | Likely cause | What to do |
 | :--- | :--- | :--- |
 | "code-sbx is already running in this session" | A session is still open; only one runs at a time. | Close the other code-sbx window, then start again. |
-| "code-sbx couldn't start. Restarting Windows usually fixes this." | Something in Windows was not ready (for example Windows' background window station for this sign-in, which Windows removes and recreates by itself; code-sbx never creates it). code-sbx already tried again for about a minute, quietly, before it showed this. | Press **Try again**, or restart Windows. If it keeps happening, press **Details** and see "A calm message instead of an error box" below. |
+| "code-sbx couldn't start. Restarting Windows usually fixes this." | Something in Windows was not ready (for example Windows' background window station for this sign-in, which exists only while some program holds it; code-sbx creates it itself at the start when it is missing, and refuses only if that fails). code-sbx already tried again for about a minute, quietly, before it showed this. | Press **Try again**, or restart Windows. If it keeps happening, press **Details** and see "A calm message instead of an error box" below. |
 | `setup.bat` ends right away, or says "Setup did not finish" | You pressed Enter at `Proceed? [y/N]:`; Enter alone means No ("Host AppContainer registration declined by user"). | Run `setup.bat` again, type `y` and press Enter. |
 | pip refuses to install | pip is set to refuse installs outside a virtual environment. | `python -m venv .venv`, activate it, then `pip install` (see Everyday tips). |
 | `npm`, `node` or `rg` not found in the terminal | npm is not shipped, and those tools are not on the terminal's PATH. | Use Python and Git, which are on the PATH. |
@@ -331,6 +331,7 @@ Everything below is done for your user only, without administrator rights.
 - **Workspace drive letter** (normally `X:`, mapped for your user): **undone when the window closes**; by `cleanup-host` after a crash.
 - **Explorer label and icon for that drive** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons\<letter>`): **undone when the window closes**; by `cleanup-host` or the next launch after a crash.
 - **One access entry on the session's Windows window station, and the sandbox's own desktop `code-sbx-<id>`**: **undone when the window closes** (the station is checked to be as before); by `cleanup-host` after a crash. Your own desktop and `WinSta0` are not changed.
+- **The session's background window station itself, when it is missing**: Windows does not create it on its own; browsers and editors built on Chromium (Edge, Chrome, VSCodium, WebView2) create it when they start. If none is running, code-sbx creates it the same way, with a copy of `WinSta0`'s access list (never a default one). It exists only in memory and **disappears by itself** once no program uses it.
 - **Network proxy and its named pipe** (`codesbx-net-<id>`, local to your PC): exist only for the session and **end with it**. Nothing is written to disk for them.
 - **Credential Manager:** code-sbx does not use it, so nothing is left there.
 
@@ -416,7 +417,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 
 #### Window, paste and sign-in
 
-- The fallback that creates the session's window station when Windows has removed it is new and has not yet been seen on a real PC. If code-sbx refuses to start with a window-station message, run `diagnose.bat` or `.\code-sbx.exe report` and report it.
+- code-sbx creates the session's window station itself when no browser or editor has created it yet (tested on one PC, Windows 11 24H2, with and without a restart). If code-sbx still refuses to start with a window-station message, run `diagnose.bat` or `.\code-sbx.exe report` and report it.
 - Explorer may show the code-sbx drive (`X:`) with the label of the host volume (for example `Data`): Windows uses the host volume label for such drives, and our label shows only when that volume has none. Cosmetic.
 - Sign-ins that need a localhost callback do not work; the paste-code flow does. Token refresh after expiry is untested.
 - If the IDE server stops, the window shows a message and the session ends (no automatic restart).
