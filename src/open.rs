@@ -681,13 +681,6 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     if let Some(n) = &ignore_note {
         security_log.log(&format!("{} {n}", crate::netutil::local_stamp()));
     }
-    if session.station_created {
-        security_log.log(&format!(
-            "{} window station {} was missing and was created by code-sbx (CreateWindowStationW(NULL)); held for the session",
-            crate::netutil::local_stamp(),
-            session.station_name
-        ));
-    }
     security_log.log(&format!("{} {}", crate::netutil::local_stamp(), crate::appcontainer::token_mode_line()));
     // M012 Step 1A: why this token (the network category); one line per session, no traffic
     if let Some(n) = &session.net {

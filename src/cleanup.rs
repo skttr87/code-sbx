@@ -127,6 +127,9 @@ fn ace_items(env: &dyn HostState, opts: CleanupOptions, out: &mut Vec<CleanupIte
         if !opts.dry_run {
             match env.recover_ace() {
                 Ok(m) if m == NOTHING_TO_RECOVER => {}
+                Ok(m) if m.starts_with(desktop::STALE_RECREATED) => {
+                    return out.push(CleanupItem::new(NAME, ItemState::Info, m));
+                }
                 Ok(m) => return out.push(CleanupItem::new(NAME, ItemState::Removed, m)),
                 Err(e) => return out.push(CleanupItem::new(NAME, ItemState::Failed, e)),
             }
@@ -406,7 +409,7 @@ mod tests {
         }
         fn recover_ace(&self) -> Result<String, String> {
             self.calls.borrow_mut().push("recover_ace");
-            Ok(if self.aces == 0 { NOTHING_TO_RECOVER.to_string() } else { self.ace_msg.clone() })
+            Ok(if self.aces == 0 && self.ace_msg.is_empty() { NOTHING_TO_RECOVER.to_string() } else { self.ace_msg.clone() })
         }
         fn code_desktops(&self) -> Result<usize, String> {
             Ok(self.desktops)
@@ -498,6 +501,19 @@ mod tests {
         // a second run finds nothing
         let again = run_cleanup(&Fake::default(), DRY);
         assert!(nothing_to_do(&again));
+    }
+
+    #[test]
+    fn stale_crash_files_of_a_recreated_station_are_an_info_line() {
+        let msg = format!("{} (DACL bytes differ); stale crash files removed", desktop::STALE_RECREATED);
+        let f = Fake { aces: 0, ace_msg: msg.clone(), ..Fake::default() };
+        let items = run_cleanup(&f, REAL);
+        assert_eq!(items[0].state, ItemState::Info, "{items:?}");
+        assert!(!has_failures(&items));
+        let line = items[0].line();
+        assert!(line.starts_with("cleanup-host: H19 station ACE: info - ACE absent; the station was recreated"), "{line}");
+        assert!(line.ends_with("stale crash files removed"), "{line}");
+        assert!(!line.contains("by hand") && !line.contains("FAILED"), "{line}");
     }
 
     #[test]

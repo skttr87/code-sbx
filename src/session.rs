@@ -617,8 +617,6 @@ pub struct Session {
     pub drive_root: String,
     pub workspace: PathBuf,
     pub station_name: String,
-    /// The session station was missing and this launch created it (logged in security.log).
-    pub station_created: bool,
     pub self_test: Vec<CheckItem>,
     /// `[window] title_bar` of `sandbox.toml` (used by the window)
     pub title_bar: crate::theme::TitleBarMode,
@@ -756,7 +754,6 @@ impl Session {
         let desk = SandboxDesktop::create(dist, &ac)?;
         let lp_desktop = desk.lp_desktop();
         let station_name = desk.station_name.clone();
-        let station_created = desk.station_created();
         let desktop_raw = desk.raw_handle();
         undo.push("H19 ACE and desktop", move || {
             let msg = desk.teardown()?;
@@ -826,7 +823,6 @@ impl Session {
             drive_root,
             workspace,
             station_name,
-            station_created,
             self_test: items,
             title_bar,
             end_repeat_offenders,
@@ -1575,7 +1571,7 @@ mod host_tests {
                     return;
                 }
             };
-            println!("session station_name={} lp_desktop={} station_created={}", session.station_name, session.lp_desktop, session.station_created);
+            println!("session station_name={} lp_desktop={}", session.station_name, session.lp_desktop);
             for i in &session.self_test {
                 println!("[{}] {}: {}", if i.ok { "PASS" } else { "FAIL" }, i.name, i.detail);
             }

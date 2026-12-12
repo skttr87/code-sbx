@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, GetLastError, HANDLE, LPARAM, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -22,11 +23,12 @@ use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, AddAccessAllowedAceEx, AddAce, EqualSid, GetAce, GetLengthSid,
     GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetUserObjectSecurity, InitializeAcl,
     InitializeSecurityDescriptor, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
-    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetUserObjectSecurity, TOKEN_QUERY,
+    GetTokenInformation, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetUserObjectSecurity,
+    TOKEN_QUERY, TokenDefaultDacl,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW, EnumDesktopsW,
-    EnumWindowStationsW, GetProcessWindowStation, GetThreadDesktop, GetUserObjectInformationW, HDESK, HWINSTA, OpenDesktopW, OpenWindowStationW,
+    CloseDesktop, CloseWindowStation, CreateDesktopW, EnumDesktopsW,
+    EnumWindowStationsW, GetProcessWindowStation, GetThreadDesktop, HDESK, HWINSTA, OpenDesktopW, OpenWindowStationW,
     SetProcessWindowStation, SetThreadDesktop,
 };
 use windows_sys::Win32::System::Threading::{
@@ -46,6 +48,8 @@ pub const DESKTOP_PREFIX: &str = "code-sbx-";
 
 /// READ_CONTROL | WRITE_DAC | ENUMDESKTOPS | READATTRIBUTES | CREATEDESKTOP | ENUMERATE
 const STATION_ACCESS: u32 = 0x0006_010B;
+/// How long a launch waits for a missing session station.
+const STATION_WAIT: Duration = Duration::from_secs(5);
 const WRITE_DAC: u32 = 0x0004_0000;
 const GENERIC_ALL: u32 = 0x1000_0000;
 const DACL_INFO: u32 = 0x4;
@@ -344,33 +348,11 @@ impl Drop for Lock {
 pub struct Station {
     handle: HWINSTA,
     pub name: String,
-    /// True when this process created the station (it was missing); closing the last handle destroys it.
-    pub created: bool,
 }
 
 /// The enumerated name that is the wanted station (case-insensitive), if any.
 fn find_station<'a>(names: &'a [String], wanted: &str) -> Option<&'a String> {
     names.iter().find(|n| n.eq_ignore_ascii_case(wanted))
-}
-
-/// `CreateWindowStationW(NULL)` makes the logon session's own station; refuse any other name.
-fn check_created_name(got: &str, wanted: &str) -> Result<(), String> {
-    if got.eq_ignore_ascii_case(wanted) {
-        Ok(())
-    } else {
-        Err(format!("created window station is named {got}, not {wanted}; refusing, no change made"))
-    }
-}
-
-fn handle_name(h: HWINSTA) -> Result<String, String> {
-    let mut buf = [0u16; 256];
-    let mut need = 0u32;
-    // UOI_NAME = 2
-    if unsafe { GetUserObjectInformationW(h, 2, buf.as_mut_ptr().cast(), 512, &mut need) } == 0 {
-        return Err(format!("GetUserObjectInformationW(UOI_NAME) error {}", err()));
-    }
-    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-    Ok(String::from_utf16_lossy(&buf[..n]))
 }
 
 impl Station {
@@ -407,40 +389,23 @@ impl Station {
         }
         // the open succeeded with WRITE_DAC in the access mask
         const _: () = assert!(STATION_ACCESS & WRITE_DAC != 0);
-        Ok(Some(Self { handle: h, name: name.clone(), created: false }))
+        Ok(Some(Self { handle: h, name: name.clone() }))
     }
 
     /// Like [`Self::try_open_session`], but a missing station is an error (read-only checks never create it).
     pub fn open_session() -> Result<Self, String> {
         Self::try_open_session()?.ok_or_else(|| {
             let wanted = Self::wanted_name().unwrap_or_default();
-            format!("window station {wanted} does not exist right now (Windows creates it on demand; a launch creates it)")
+            format!("window station {wanted} does not exist right now (Windows creates and removes it itself)")
         })
     }
 
-    /// Open the session's station, or create it with `CreateWindowStationW(NULL)` when it is missing
-    /// (the unnamed station of a logon session is `Service-0x<luid>$`). The returned name must be the
-    /// wanted one, else the handle is closed and the launch is refused. Hold the result: the station
-    /// lives while a handle is open.
-    pub fn open_or_create_session() -> Result<Self, String> {
-        if let Some(s) = Self::try_open_session()? {
-            return Ok(s);
-        }
+    /// Launch path: open the session's station, polling for a short time when it is missing. code-sbx
+    /// never creates the station (a station made with our token's default access list breaks user32
+    /// start-up in the sandbox, 0xC0000142); a station that stays missing refuses the launch.
+    pub fn open_session_waiting(timeout: Duration) -> Result<Self, String> {
         let wanted = Self::wanted_name()?;
-        let h = unsafe { CreateWindowStationW(null(), 0, STATION_ACCESS, null()) };
-        if h.is_null() {
-            let e = err();
-            return Err(format!(
-                "window station {wanted} was not found and CreateWindowStationW(NULL, 0x{STATION_ACCESS:X}) failed with error {e}; no change made"
-            ));
-        }
-        match handle_name(h).and_then(|n| check_created_name(&n, &wanted).map(|()| n)) {
-            Ok(name) => Ok(Self { handle: h, name, created: true }),
-            Err(e) => {
-                unsafe { CloseWindowStation(h) };
-                Err(e)
-            }
-        }
+        wait_for_station(Self::try_open_session, timeout, Duration::from_millis(100), &wanted)
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         Snapshot::read(self.handle)
@@ -475,6 +440,101 @@ impl Drop for Station {
     }
 }
 
+/// The refusal text for a session station that stays missing.
+fn missing_station_message(wanted: &str) -> String {
+    format!(
+        "Windows' background window station for this sign-in ({wanted}) is missing right now. Wait a few minutes and start code-sbx again, or sign out of Windows and back in."
+    )
+}
+
+/// Poll `open` until it yields a station or `timeout` has passed (one try always happens).
+fn wait_for_station<T>(
+    mut open: impl FnMut() -> Result<Option<T>, String>,
+    timeout: Duration,
+    step: Duration,
+    wanted: &str,
+) -> Result<T, String> {
+    let until = Instant::now() + timeout;
+    loop {
+        if let Some(s) = open()? {
+            return Ok(s);
+        }
+        if Instant::now() >= until {
+            return Err(missing_station_message(wanted));
+        }
+        std::thread::sleep(step);
+    }
+}
+
+/// An ACE reduced to what identifies it: type, mask and SID (flags and size are ignored).
+fn ace_key(ace: &[u8]) -> Vec<u8> {
+    let mut k = vec![ace[0]];
+    k.extend_from_slice(&ace[4..]);
+    k
+}
+
+/// True when every entry of the station's access list (our own H19 entry excluded) is an entry of the
+/// token's default access list. Windows' own session station carries many more entries (system, the
+/// administrators, restricted and application-package groups); a station made with a token's default
+/// list carries only those.
+fn station_has_only_default_entries(station: &[Vec<u8>], token_default: &[Vec<u8>]) -> bool {
+    station.iter().all(|s| token_default.contains(s))
+}
+
+fn acl_keys(acl: *const ACL) -> Result<Vec<Vec<u8>>, String> {
+    if acl.is_null() {
+        return Ok(Vec::new());
+    }
+    let count = u32::from(unsafe { (*acl).AceCount });
+    (0..count)
+        .map(|i| {
+            let mut p: *mut c_void = null_mut();
+            if unsafe { GetAce(acl.cast_mut(), i, &mut p) } == 0 {
+                return Err(format!("GetAce({i}) error {}", err()));
+            }
+            let size = usize::from(unsafe { (*p.cast::<ACE_HEADER>()).AceSize });
+            Ok(ace_key(unsafe { std::slice::from_raw_parts(p.cast::<u8>(), size) }))
+        })
+        .collect()
+}
+
+/// The entries of this process token's default access list (`TokenDefaultDacl`), read only.
+fn token_default_keys() -> Result<Vec<Vec<u8>>, String> {
+    let tok = open_own_token(TOKEN_QUERY)?;
+    let mut len = 0u32;
+    unsafe { GetTokenInformation(tok.as_raw(), TokenDefaultDacl, null_mut(), 0, &mut len) };
+    if len == 0 {
+        return Err(format!("GetTokenInformation(TokenDefaultDacl) size query error {}", err()));
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8) + 1];
+    if unsafe { GetTokenInformation(tok.as_raw(), TokenDefaultDacl, buf.as_mut_ptr().cast(), len, &mut len) } == 0 {
+        return Err(format!("GetTokenInformation(TokenDefaultDacl) error {}", err()));
+    }
+    // TOKEN_DEFAULT_DACL is a single ACL pointer into the same buffer
+    acl_keys(unsafe { *buf.as_ptr().cast::<*const ACL>() })
+}
+
+/// Refuse a station whose access list holds nothing beyond our token's default entries: it is not the
+/// one Windows creates for the sign-in (no change has been made when this is called).
+fn check_station_is_windows_own(station: &Station) -> Result<(), String> {
+    let d = read_dacl(station.handle)?;
+    let user = user_sid()?;
+    let mut keys = Vec::new();
+    for (p, size) in aces(&d)? {
+        if unsafe { is_ours(p, &user) } {
+            continue;
+        }
+        keys.push(ace_key(unsafe { std::slice::from_raw_parts(p, usize::from(size)) }));
+    }
+    if station_has_only_default_entries(&keys, &token_default_keys()?) {
+        return Err(format!(
+            "window station {} does not look like the one Windows creates for this sign-in (its access list holds only default entries). Wait a few minutes and start code-sbx again, or sign out of Windows and back in. Nothing was changed.",
+            station.name
+        ));
+    }
+    Ok(())
+}
+
 fn log(dist_root: &Path, kind: &str, station: &str, detail: &str) {
     let detail = detail.replace('|', "/").replace(['\r', '\n'], " ");
     if let Err(e) = append_host_change(&host_changes_log_path(dist_root), kind, station, &detail) {
@@ -502,6 +562,9 @@ fn verify_against_files(
     Ok(Some(compare_snapshots(&saved, &station.snapshot()?)))
 }
 
+/// Start of the recovery text when the ACE is absent and the station differs from the crash file.
+pub const STALE_RECREATED: &str = "ACE absent; the station was recreated since the crash file was written";
+
 /// Recovery with the station lock held. Removes our ACE only when no `code-sbx-*` desktop remains.
 fn recover_locked(dist_root: &Path, station: &Station) -> Result<String, String> {
     let paths = crash_paths(&host_state_dir(dist_root), &station.name);
@@ -511,15 +574,12 @@ fn recover_locked(dist_root: &Path, station: &Station) -> Result<String, String>
             let note = match verify_against_files(station, &paths)? {
                 Some(Ok(())) => "station equals the crash file",
                 Some(Err(e)) => {
-                    // never delete the only record of the original station unless it matches
-                    let msg = format!(
-                        "ACE absent, but the station differs from the crash file ({e}); crash files KEPT ({}, {}); \
-                         check the station, then delete them by hand",
-                        paths.0.display(),
-                        paths.1.display()
-                    );
+                    // our ACE is absent: the station was recreated since the crash file was written,
+                    // so there is nothing of ours to undo and the old record is stale
+                    remove_files(&paths);
+                    let msg = format!("{STALE_RECREATED} ({e}); stale crash files removed");
                     log(dist_root, "H19_RECOVER", &station.name, &msg);
-                    return Err(msg);
+                    return Ok(msg);
                 }
                 None => "incomplete crash files",
             };
@@ -581,15 +641,7 @@ impl AceGuard {
     /// Check WRITE_DAC (by opening), recover a leftover ACE, save the snapshot and crash files,
     /// then add exactly one ACE.
     pub fn attach(dist_root: &Path) -> Result<Self, String> {
-        let station = Station::open_or_create_session()?;
-        if station.created {
-            log(
-                dist_root,
-                "H19_STATION_CREATED",
-                &station.name,
-                "the session station was missing; created by code-sbx with CreateWindowStationW(NULL), held for the session",
-            );
-        }
+        let station = Station::open_session_waiting(STATION_WAIT)?;
         let _lock = Lock::take()?;
         if station.count_ours()? > 0 {
             let r = recover_locked(dist_root, &station)?;
@@ -600,6 +652,7 @@ impl AceGuard {
                 ));
             }
         }
+        check_station_is_windows_own(&station)?;
         let snapshot = station.snapshot()?;
         let dir = host_state_dir(dist_root);
         std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
@@ -765,11 +818,6 @@ impl SandboxDesktop {
         Ok(Self { desktop, station_name: guard.station.name.clone(), desktop_name, guard })
     }
 
-    /// True when the session station was missing and this launch created it.
-    pub fn station_created(&self) -> bool {
-        self.guard.station.created
-    }
-
     /// The raw desktop handle (for `EnumDesktopWindows` by the hidden-window sweeper); valid until teardown.
     pub fn raw_handle(&self) -> usize {
         self.desktop as usize
@@ -899,26 +947,6 @@ mod tests {
         assert!(compare_snapshots(&a, &d).is_err());
     }
 
-    /// Measured (M011 6b finding 9): `CreateWindowStationW(NULL)` while the session station exists
-    /// returns a handle to that same station (same name, same descriptor); nothing changes.
-    #[test]
-    #[ignore = "host: H19"]
-    fn host_create_null_station_returns_the_existing_session_station() {
-        let _h = host_lock();
-        let st = Station::open_session().unwrap();
-        let before = st.snapshot().unwrap();
-        let h = unsafe { CreateWindowStationW(null(), 0, STATION_ACCESS, null()) };
-        assert!(!h.is_null(), "CreateWindowStationW(NULL) error {}", err());
-        let name = handle_name(h).unwrap();
-        let snap = Snapshot::read(h).unwrap();
-        unsafe { CloseWindowStation(h) };
-        assert_eq!(name, st.name);
-        compare_snapshots(&before, &snap).unwrap();
-        compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
-        let again = Station::open_or_create_session().unwrap();
-        assert!(!again.created, "an existing station is opened, not created");
-    }
-
     #[test]
     fn station_found_by_enumeration_or_created() {
         let names = vec!["WinSta0".to_string(), "Service-0x0-3E7$".to_string()];
@@ -928,11 +956,65 @@ mod tests {
     }
 
     #[test]
-    fn created_station_name_must_match() {
-        assert!(check_created_name("Service-0x0-1709f9aa$", "Service-0x0-1709F9AA$").is_ok());
-        let e = check_created_name("WinSta0", "Service-0x0-1709f9aa$").unwrap_err();
-        assert!(e.contains("refusing") && e.contains("no change made"), "{e}");
-        assert!(check_created_name("", "Service-0x0-1$").is_err());
+    fn missing_station_is_polled_then_refused_with_a_clear_message() {
+        let mut tries = 0;
+        let r: Result<u8, String> = wait_for_station(
+            || {
+                tries += 1;
+                Ok(None)
+            },
+            Duration::ZERO,
+            Duration::from_millis(1),
+            "Service-0x0-2e5e5$",
+        );
+        let e = r.unwrap_err();
+        assert!(tries >= 1);
+        assert!(e.contains("Service-0x0-2e5e5$") && e.contains("is missing right now"), "{e}");
+        assert!(e.contains("Wait a few minutes") && e.contains("sign out of Windows"), "{e}");
+    }
+
+    #[test]
+    fn a_station_that_appears_while_polling_is_used() {
+        let mut tries = 0;
+        let r = wait_for_station(
+            || {
+                tries += 1;
+                Ok(if tries == 3 { Some("station") } else { None })
+            },
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+            "x$",
+        );
+        assert_eq!(r.unwrap(), "station");
+        assert_eq!(tries, 3);
+        // an open error is passed on at once
+        let e = wait_for_station::<u8>(|| Err("access denied".into()), Duration::from_secs(5), Duration::from_millis(1), "x$")
+            .unwrap_err();
+        assert_eq!(e, "access denied");
+    }
+
+    #[test]
+    fn default_only_station_access_list_is_recognised() {
+        let ace = |t: u8, mask: u32, sid: u8| {
+            let mut v = vec![t, 0, 12, 0];
+            v.extend_from_slice(&mask.to_le_bytes());
+            v.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, sid]);
+            ace_key(&v)
+        };
+        let default = vec![ace(0, 0x1000_0000, 1), ace(0, 0x1000_0000, 2), ace(0, 0xA000_0000, 3)];
+        // the 88-byte case: only default entries
+        assert!(station_has_only_default_entries(&default[..2], &default));
+        // Windows' own list has entries the default list lacks
+        let mut windows_own = default.clone();
+        windows_own.push(ace(0, 0xF037F, 4));
+        assert!(!station_has_only_default_entries(&windows_own, &default));
+        // same SID but another mask is not a default entry
+        assert!(!station_has_only_default_entries(&[ace(0, 0xF037F, 1)], &default));
+        // flags and size do not matter
+        let mut flagged = vec![0u8, 3, 99, 0];
+        flagged.extend_from_slice(&0x1000_0000u32.to_le_bytes());
+        flagged.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 1]);
+        assert!(station_has_only_default_entries(&[ace_key(&flagged)], &default[..1]));
     }
     /// Read-only: no code-sbx desktop and no copy of our ACE remain in the session's station.
     #[test]
@@ -943,6 +1025,28 @@ mod tests {
         println!("SDDL hash now: {}", st.snapshot().unwrap().sddl_hash());
         assert_eq!(st.code_desktops().unwrap(), 0);
         assert_eq!(st.count_ours().unwrap(), 0);
+    }
+
+    /// ACE absent and the station differs from the crash file: nothing of ours to undo, the files go (read-only on the station).
+    #[test]
+    #[ignore = "host: H19"]
+    fn host_stale_crash_files_of_a_recreated_station_are_removed() {
+        let _h = host_lock();
+        let root = temp_root("stale");
+        let _root_guard = crate::env_host_tests::TmpGuard(root.clone());
+        let st = Station::open_session().unwrap();
+        assert_eq!(st.count_ours().unwrap(), 0, "needs a station without our ACE (no live session)");
+        let before = st.snapshot().unwrap();
+        let dir = host_state_dir(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crash_paths(&dir, &st.name);
+        std::fs::write(&paths.0, "O:SYD:(A;;GA;;;WD)").unwrap();
+        std::fs::write(&paths.1, [0u8; 88]).unwrap();
+        let msg = recover_locked(&root, &st).unwrap();
+        assert!(msg.starts_with(STALE_RECREATED) && msg.contains("stale crash files removed"), "{msg}");
+        assert!(!paths.0.exists() && !paths.1.exists());
+        compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

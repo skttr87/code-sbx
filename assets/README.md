@@ -74,6 +74,7 @@ More in [Your projects](#your-projects).
 | Problem | Likely cause | What to do |
 | :--- | :--- | :--- |
 | "code-sbx is already running in this session" | A session is still open; only one runs at a time. | Close the other code-sbx window, then start again. |
+| "Windows' background window station for this sign-in (...) is missing right now" | Windows removes and recreates that station by itself; code-sbx never creates it, so it refuses to start while it is gone. | Wait a few minutes and start code-sbx again, or sign out of Windows and back in. |
 | `setup.bat` ends right away, or says "Setup did not finish" | You pressed Enter at `Proceed? [y/N]:`; Enter alone means No ("Host AppContainer registration declined by user"). | Run `setup.bat` again, type `y` and press Enter. |
 | pip refuses to install | pip is set to refuse installs outside a virtual environment. | `python -m venv .venv`, activate it, then `pip install` (see Everyday tips). |
 | `npm`, `node` or `rg` not found in the terminal | npm is not shipped, and those tools are not on the terminal's PATH. | Use Python and Git, which are on the PATH. |
