@@ -751,6 +751,10 @@ impl Session {
         });
 
         // 4. station (H19) + our desktop (H17)
+        // M015 Step 2 test hook (debug builds only): a transient station failure at this point of the launch
+        if let Some(e) = crate::quiet::forced_failure("station") {
+            return Err(e);
+        }
         let desk = SandboxDesktop::create(dist, &ac)?;
         let lp_desktop = desk.lp_desktop();
         let station_name = desk.station_name.clone();
@@ -775,7 +779,12 @@ impl Session {
         // Pushed after the job step, so teardown stops the proxy watchdog before the job is terminated.
         let mut net: Option<crate::netguard::NetHandle> = None;
         if let Some((mode, reason)) = net_plan {
-            match start_network(mode, reason, &job, &token, &ac, &lp_desktop, &env_block, &drive_root, &probe_exe, opts.net_observer.clone()) {
+            // (debug test hook: a transient proxy start failure; release builds never force one)
+            let started = match crate::quiet::forced_failure("net.broker_start") {
+                Some(e) => Err(e),
+                None => start_network(mode, reason, &job, &token, &ac, &lp_desktop, &env_block, &drive_root, &probe_exe, opts.net_observer.clone()),
+            };
+            match started {
                 Ok(mut guard) => {
                     let h = guard.handle();
                     let vars = h.env_vars();
@@ -793,6 +802,7 @@ impl Session {
         }
 
         // 6. launch self-test, fail closed
+        crate::startscreen::status("checking isolation");
         let mut items = Self::launch_self_test(
             &job,
             &token,
@@ -806,6 +816,10 @@ impl Session {
         );
         if let Some(h) = net.as_ref().filter(|_| items.iter().all(|i| i.ok)) {
             items.extend(net_self_check(&job, &token, &ac, &lp_desktop, &env_block, &probe_exe, Path::new(&drive_root), h));
+        }
+        // M015 Step 2 test hook (debug builds only): one open boundary item, as if the probe had read the clipboard
+        if crate::quiet::forced_isolation() {
+            items.push(CheckItem { name: "probe.clipboard".into(), ok: false, detail: "open; forced by the test hook".into() });
         }
         items_out.clone_from(&items);
         if items.iter().any(|i| !i.ok) {

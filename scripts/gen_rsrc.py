@@ -51,7 +51,7 @@ def build_version_string(key: str, val: str) -> bytes:
 
 
 def build_version_info(brand: dict[str, str], exe_name: str) -> bytes:
-    ver_str = brand.get("version", "0.1.1")
+    ver_str = brand.get("version", "0.1.2")
     parts = [int(p) for p in ver_str.split(".")[:4]]
     while len(parts) < 4:
         parts.append(0)
@@ -113,6 +113,11 @@ def build_manifest() -> bytes:
         b'      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>\n'
         b'    </windowsSettings>\n'
         b'  </application>\n'
+        b'  <dependency>\n'
+        b'    <dependentAssembly>\n'
+        b'      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>\n'
+        b'    </dependentAssembly>\n'
+        b'  </dependency>\n'
         b'</assembly>\n'
     )
 

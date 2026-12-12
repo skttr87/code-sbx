@@ -2340,6 +2340,7 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
+        crate::startscreen::close(); // M015: the IDE window is shown
         SetTimer(hwnd, TIMER_TITLE, TITLE_SWITCH_MS, None);
         SetTimer(hwnd, TIMER_INPUT, SAMPLE_IDLE_MS, None);
 

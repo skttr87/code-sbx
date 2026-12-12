@@ -385,6 +385,19 @@ pub fn run_cleanup_command(dist_root: &Path, opts: CleanupOptions, workspace: Op
     i32::from(has_failures(&items))
 }
 
+/// M015 Step 2: the safe repairs of `cleanup-host` (no `--profile`), run silently before every start: the H19
+/// ACE recovery, stale drive mappings and labels, stale crash files. Takes the session lock for the duration
+/// (so no launch can start meanwhile) and releases it before returning. `Err` when the repair could not run
+/// (a session holds the lock: the text is [`crate::session::ALREADY_RUNNING`]). Prints nothing.
+pub fn run_silent_repair(dist_root: &Path) -> Result<Vec<CleanupItem>, String> {
+    let mut state = RealState::new(dist_root, None)?;
+    let lock = crate::session::SessionLock::acquire()?;
+    state.own_lock = true;
+    let items = run_cleanup(&state, CleanupOptions { dry_run: false, profile: false });
+    drop(lock);
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

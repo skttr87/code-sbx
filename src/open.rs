@@ -138,7 +138,11 @@ fn run_steps_timed<C>(
 ) -> Result<(), StepFailure> {
     for (name, f) in steps {
         let t = std::time::Instant::now();
-        let r = f(ctx, undo);
+        // M015 Step 2 test hook (debug builds only): a forced transient failure of this step
+        let r = match crate::quiet::forced_failure(name) {
+            Some(e) => Err(e),
+            None => f(ctx, undo),
+        };
         timing(name, t.elapsed(), r.is_ok());
         r.map_err(|error| StepFailure { step: name, error })?;
     }
@@ -348,6 +352,7 @@ fn step_links(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
 }
 
 fn step_server(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
+    crate::startscreen::status("starting IDE server");
     let link_env = [(LINK_PIPE_ENV, c.link_pipe.as_str())];
     let mut server = IdeServer::start_with_env(c.session, &c.dist, &link_env)?;
     c.token = server.token().to_string();
@@ -402,6 +407,7 @@ fn step_tunnel(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
 
 /// Runs the message loop of the window on this thread until the window closes.
 fn step_window(c: &mut Flow<'_>, _undo: &mut UndoStack) -> Result<(), String> {
+    crate::startscreen::status("opening window");
     if c.probe.page.is_none() {
         println!(
             "code-sbx: IDE open on 127.0.0.1:{} (workspace {} -> {}). Close the window to end the session.",
@@ -608,11 +614,8 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     let ignore_note = crate::seed::remove_old_workspace_ignore(dist);
     let diag = opts.diagnose.clone();
     let t_session = std::time::Instant::now();
-    let mut session = Session::start(&sopts).map_err(|error| OpenError {
-        step: "session".into(),
-        error,
-        teardown_problems: Vec::new(),
-    })?;
+    let mut session = Session::start(&sopts)
+        .map_err(|error| OpenError { step: "session".into(), error, teardown_problems: Vec::new() })?;
     if let Some(d) = &diag {
         d.step("session (recovery, launch self-test)", t_session.elapsed());
         // after the session start: `data\` has its permissions now, the folder inherits them
@@ -753,20 +756,90 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
 /// `code-sbx` / `code-sbx open [folder]` from the command line. Returns the process exit code: 0 only
 /// when the window closed normally and every teardown step was clean.
 pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
+    // "Try again" in the calm dialog runs the whole start again, start screen included
+    loop {
+        if let Some(code) = start_once(dist_root, args) {
+            return code;
+        }
+    }
+}
+
+/// Waits `d` in short slices; false when the user closed the program meanwhile (console event).
+fn wait_unless_closing(control: &WindowControl, d: Duration) -> bool {
+    let end = std::time::Instant::now() + d;
+    while std::time::Instant::now() < end {
+        if control.is_closing() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100).min(end.saturating_duration_since(std::time::Instant::now())));
+    }
+    !control.is_closing()
+}
+
+/// M015 Step 2: the silent repairs, then the launch with whole-launch retries for temporary failures (about
+/// 60 s, `quiet::RetryPolicy`). Every attempt undoes everything it changed before it returns its error, so a
+/// retry starts from the same host state as the first try. An isolation failure or anything not clearly
+/// transient (`quiet::classify`) is returned at once. Returns the last result and the number of attempts.
+pub(crate) fn run_open_quietly(opts: &OpenOptions) -> (Result<OpenOutcome, OpenError>, u32) {
+    let dist = opts.dist_root.as_path();
+    crate::quiet::silent_repair(dist);
+    let t0 = std::time::Instant::now();
+    crate::quiet::retry_loop(
+        &crate::quiet::RetryPolicy::default(),
+        |_| run_open(opts),
+        |e| crate::quiet::classify(&e.step, &e.error, &e.teardown_problems),
+        || t0.elapsed(),
+        |n, e, delay| {
+            crate::quiet::log_line(
+                dist,
+                &format!("launch attempt {n} failed at step `{}` (temporary; everything undone; next try in {} s): {}", e.step, delay.as_secs(), e.error),
+            );
+            crate::startscreen::status("waiting for Windows");
+            wait_unless_closing(&opts.control, delay)
+        },
+    )
+}
+
+/// One start (screen, repair, launch, window, teardown, failure dialog). `None` = the user chose "Try again".
+fn start_once(dist_root: &Path, args: &OpenArgs) -> Option<i32> {
+    use crate::quiet::{Choice, DialogKind, FailureClass, FailureInfo};
+    // M015 Step 1: the start screen comes first; it closes when the IDE window is shown or the launch fails
+    crate::startscreen::start(dist_root);
     let mut opts = OpenOptions::new(dist_root);
     opts.folder = args.folder.clone();
     opts.accept_host_changes = args.accept_host_changes;
     if args.diagnose {
         opts.diagnose = Some(Diagnose::start(dist_root));
     }
-    let result = run_open(&opts);
+    let (result, attempts) = run_open_quietly(&opts);
+    crate::startscreen::close();
+    // a message box of the watchdog is answered only after the host is already restored
+    opts.control.wait_for_notice();
     let code = match result {
         Err(e) => {
+            let class = crate::quiet::classify(&e.step, &e.error, &e.teardown_problems);
             if let Some(d) = &opts.diagnose {
                 d.note(&format!("open failed: {e}"));
             }
-            crate::host::notify_error(&format!("code-sbx open: {e}"));
-            1
+            let kind_words = match class {
+                FailureClass::Isolation => "refused by the isolation self-test (never retried)",
+                FailureClass::Transient => "temporary problem that did not go away",
+                FailureClass::NonRetryable => "not retried",
+            };
+            crate::quiet::log_line(dist_root, &format!("launch failed after {attempts} attempt(s), {kind_words}: {e}"));
+            eprintln!("code-sbx open: {e}"); // console only (the detached start has no console)
+            let info = FailureInfo {
+                step: e.step.clone(),
+                error: e.error.clone(),
+                teardown_problems: e.teardown_problems.clone(),
+                attempts,
+                class,
+            };
+            let kind = crate::quiet::dialog_kind(class, &e.error);
+            match crate::quiet::failure_dialog(dist_root, kind, &info) {
+                Choice::TryAgain => return None,
+                Choice::Close => 1,
+            }
         }
         Ok(out) => {
             for o in &out.teardown {
@@ -781,17 +854,25 @@ pub fn run_open_command(dist_root: &Path, args: &OpenArgs) -> i32 {
                 );
                 0
             } else {
-                crate::host::notify_error(&format!("code-sbx open: teardown problems: {}", problems.join("; ")));
+                let text = problems.join("; ");
+                crate::quiet::log_line(dist_root, &format!("closed with teardown problems: {text}"));
+                eprintln!("code-sbx open: teardown problems: {text}");
+                let info = FailureInfo {
+                    step: "teardown".into(),
+                    error: text,
+                    teardown_problems: problems,
+                    attempts,
+                    class: FailureClass::NonRetryable,
+                };
+                let _ = crate::quiet::failure_dialog(dist_root, DialogKind::ClosedWithProblems, &info);
                 1
             }
         }
     };
-    // a message box of the watchdog is answered only after the host is already restored
-    opts.control.wait_for_notice();
     if let Some(d) = &opts.diagnose {
         finish_diagnose(dist_root, d, args.no_open);
     }
-    code
+    Some(code)
 }
 
 /// Diagnose mode at the end: the redacted report (with the diagnose logs) goes into the diagnose folder and
@@ -1458,6 +1539,131 @@ mod host_tests {
         let net = std::fs::read_to_string(dist.join("data").join(NET_LOG_FILE)).unwrap_or_default();
         assert!(net.contains(&format!("watchdog: {expect} exited")), "the watchdog decision is logged");
         assert!(!net.contains("tkn="), "the token must never be logged");
+    }
+
+    /// Puts the debug test hooks back to "off" when a test ends (also on a panic).
+    struct HooksOff;
+    impl Drop for HooksOff {
+        fn drop(&mut self) {
+            crate::quiet::set_hooks(None, false);
+        }
+    }
+
+    /// A test install (`dist`) with the IDE server, Node and the WebView2 loader from the offline cache.
+    fn quiet_dist(tag: &str) -> (TmpGuard, PathBuf) {
+        let cache = root().join(".tmp").join("m005-cache");
+        let (node, lic, reh, wv2) = (
+            cache.join(NODE_ASSET.filename),
+            cache.join(NODE_LICENSE_ASSET.filename),
+            cache.join(REH_ASSET.filename),
+            cache.join(WEBVIEW2_ASSET.filename),
+        );
+        assert!(node.is_file() && lic.is_file() && reh.is_file() && wv2.is_file(), "offline cache incomplete");
+        let top = project_tmp(tag);
+        let _ = std::fs::remove_dir_all(&top);
+        let guard = TmpGuard(top.clone());
+        let dist = top.join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        crate::setup::install_node(&dist, &node, &lic).expect("install node");
+        crate::setup::install_reh(&dist, &reh).expect("install reh");
+        crate::setup::install_webview2_loader(&dist, &wv2).expect("install webview2 loader");
+        std::fs::create_dir_all(dist.join("workspace").join("proj-a")).unwrap();
+        (guard, dist)
+    }
+
+    fn quiet_options(dist: &Path) -> OpenOptions {
+        let mut opts = OpenOptions::new(dist);
+        opts.accept_host_changes = true;
+        opts.folder = Some("proj-a".into());
+        let exe = root().join("target").join("debug").join("code-sbx.exe");
+        assert!(exe.is_file(), "build the bin first (cargo build): {}", exe.display());
+        opts.probe_exe = Some(exe);
+        opts.control.set_silent();
+        opts
+    }
+
+    /// M015 Step 2, acceptance 3: a forced transient failure of the IDE server step, twice, is retried (whole
+    /// launch, everything undone in between) and the third attempt reaches the IDE window and opens it: no
+    /// error comes back (`start_once` shows the calm dialog only for an `Err`, so there is none). Covered:
+    /// retry, teardown between attempts (host state compared after the run), security.log lines. The window
+    /// is closed by a helper once the workbench has loaded, as in the other open host tests.
+    #[test]
+    #[ignore = "host: open (needs the offline cache; refuses while a code-sbx session holds the lock)"]
+    fn host_m015_forced_transient_failures_are_retried_and_the_ide_opens() {
+        let _h = host_test_lock();
+        let _p = crate::profile_test_lock();
+        let (_tmp, dist) = quiet_dist("m015-transient");
+        let st = Station::open_session().unwrap();
+        let before = st.snapshot().unwrap();
+        let letters_before = drive::letters_in_use();
+        let ports_before = open_ports_in_range();
+
+        let _off = HooksOff;
+        crate::quiet::set_hooks(Some(("IDE server", 2)), false);
+        let opts = quiet_options(&dist);
+        let control = opts.control.clone();
+        let watcher = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(240);
+            while !control.ready.load(Ordering::SeqCst) {
+                if control.nav_failed.load(Ordering::SeqCst) || Instant::now() > until {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            control.close();
+        });
+        let t = Instant::now();
+        let (res, attempts) = run_open_quietly(&opts);
+        watcher.join().unwrap();
+        let out = res.unwrap_or_else(|e| panic!("the forced transient failures must be retried away: {e}"));
+        assert_eq!(attempts, 3, "two forced failures, then success");
+        assert!(t.elapsed() >= Duration::from_secs(5), "the waits of the schedule (2 s + 3 s) happened: {:?}", t.elapsed());
+        assert!(out.problems().is_empty(), "{:?}", out.teardown);
+        wait_no_processes(&dist);
+        compare_snapshots(&before, &st.snapshot().unwrap()).expect("station byte-identical");
+        assert_eq!(st.code_desktops().unwrap(), 0);
+        assert_eq!(st.count_ours().unwrap(), 0);
+        assert_eq!(drive::letters_in_use(), letters_before);
+        assert_eq!(open_ports_in_range(), ports_before);
+        let log = std::fs::read_to_string(dist.join("data").join(crate::watcher::SECURITY_LOG_FILE)).unwrap_or_default();
+        assert_eq!(log.matches("launch attempt").count(), 2, "{log}");
+        assert!(log.contains("step `IDE server`") && log.contains("everything undone"), "{log}");
+    }
+
+    /// M015 Step 2, acceptance 4: a forced isolation failure stops at once (one attempt, no retry wait), starts
+    /// nothing of the IDE, leaves the host as it was and gets the safety-check dialog text.
+    #[test]
+    #[ignore = "host: open (needs the offline cache; refuses while a code-sbx session holds the lock)"]
+    fn host_m015_forced_isolation_failure_is_never_retried_into_a_launch() {
+        let _h = host_test_lock();
+        let _p = crate::profile_test_lock();
+        let (_tmp, dist) = quiet_dist("m015-isolation");
+        let st = Station::open_session().unwrap();
+        let before = st.snapshot().unwrap();
+        let letters_before = drive::letters_in_use();
+
+        let _off = HooksOff;
+        crate::quiet::set_hooks(None, true);
+        let opts = quiet_options(&dist);
+        let t = Instant::now();
+        let (res, attempts) = run_open_quietly(&opts);
+        let e = res.expect_err("an open boundary item must stop the launch");
+        assert_eq!(attempts, 1, "no retry");
+        assert!(t.elapsed() < Duration::from_secs(60), "no retry wait: {:?}", t.elapsed());
+        assert_eq!(e.step, "session");
+        assert!(e.error.contains("probe.clipboard (open; forced by the test hook)"), "{}", e.error);
+        let class = crate::quiet::classify(&e.step, &e.error, &e.teardown_problems);
+        assert_eq!(class, crate::quiet::FailureClass::Isolation);
+        let kind = crate::quiet::dialog_kind(class, &e.error);
+        assert_eq!(kind, crate::quiet::DialogKind::SafetyCheck);
+        assert!(crate::quiet::dialog_text(kind).1.contains("safety check did not pass"));
+        assert!(our_processes(&dist).is_empty(), "no IDE server was started");
+        compare_snapshots(&before, &st.snapshot().unwrap()).expect("station byte-identical");
+        assert_eq!(st.code_desktops().unwrap(), 0);
+        assert_eq!(st.count_ours().unwrap(), 0);
+        assert_eq!(drive::letters_in_use(), letters_before);
+        assert!(!dist.join("data").join("sandbox-home").join("ide-server").join("token.txt").exists());
     }
 
     /// Command line of process `pid` contains `needle` (read-only CIM query).

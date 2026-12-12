@@ -162,6 +162,27 @@ pub(crate) fn append_host_change(log_path: &Path, kind: &str, target: &str, deta
     Ok(())
 }
 
+/// What the consent step does (M015 Step 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentAction {
+    /// `host-changes.log` already records the profile: nothing to ask or write.
+    AlreadyRecorded,
+    /// The log has no profile line but the profile is registered (it was consented to earlier, the log was lost):
+    /// write the line again, silently.
+    RecordSilently,
+    /// First run (or after `cleanup-host --profile`): the one-time question.
+    Ask,
+}
+
+/// The decision from the two facts: the log has the profile line, the `CodeSbx.Cmd` profile exists in HKCU.
+pub fn consent_decision(log_has_profile_line: bool, profile_exists: bool) -> ConsentAction {
+    match (log_has_profile_line, profile_exists) {
+        (true, _) => ConsentAction::AlreadyRecorded,
+        (false, true) => ConsentAction::RecordSilently,
+        (false, false) => ConsentAction::Ask,
+    }
+}
+
 /// Ensure first-run consent has been granted, register `CodeSbx.Cmd` in `HKCU`,
 /// and log the reversible change to `dist\data\host-changes.log`.
 pub fn ensure_host_consent_and_register(
@@ -170,8 +191,9 @@ pub fn ensure_host_consent_and_register(
 ) -> Result<OwnedSid, String> {
     let log_path = host_changes_log_path(dist_root);
     let already_logged = log_contains_profile(&log_path);
+    let action = consent_decision(already_logged, crate::cleanup::appcontainer_profile_exists());
 
-    if !already_logged && consent == ConsentMode::Interactive {
+    if action == ConsentAction::Ask && consent == ConsentMode::Interactive {
         let allowed = prompt_user_consent()?;
         if !allowed {
             return Err("Host AppContainer registration declined by user.".to_string());
@@ -225,6 +247,20 @@ pub fn cleanup_host(dist_root: &Path) -> Result<Vec<String>, String> {
     }
 
     Ok(actions)
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_log_with_an_existing_profile_is_recorded_silently_and_only_a_missing_profile_asks() {
+        assert_eq!(consent_decision(true, true), ConsentAction::AlreadyRecorded);
+        assert_eq!(consent_decision(true, false), ConsentAction::AlreadyRecorded);
+        assert_eq!(consent_decision(false, true), ConsentAction::RecordSilently);
+        // first run, or after `cleanup-host --profile`: the one-time question, as before
+        assert_eq!(consent_decision(false, false), ConsentAction::Ask);
+    }
 }
 
 #[cfg(test)]

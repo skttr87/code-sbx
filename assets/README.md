@@ -74,14 +74,25 @@ More in [Your projects](#your-projects).
 | Problem | Likely cause | What to do |
 | :--- | :--- | :--- |
 | "code-sbx is already running in this session" | A session is still open; only one runs at a time. | Close the other code-sbx window, then start again. |
-| "Windows' background window station for this sign-in (...) is missing right now" | Windows removes and recreates that station by itself; code-sbx never creates it, so it refuses to start while it is gone. | Wait a few minutes and start code-sbx again, or sign out of Windows and back in. |
+| "code-sbx couldn't start. Restarting Windows usually fixes this." | Something in Windows was not ready (for example Windows' background window station for this sign-in, which Windows removes and recreates by itself; code-sbx never creates it). code-sbx already tried again for about a minute, quietly, before it showed this. | Press **Try again**, or restart Windows. If it keeps happening, press **Details** and see "A calm message instead of an error box" below. |
 | `setup.bat` ends right away, or says "Setup did not finish" | You pressed Enter at `Proceed? [y/N]:`; Enter alone means No ("Host AppContainer registration declined by user"). | Run `setup.bat` again, type `y` and press Enter. |
 | pip refuses to install | pip is set to refuse installs outside a virtual environment. | `python -m venv .venv`, activate it, then `pip install` (see Everyday tips). |
 | `npm`, `node` or `rg` not found in the terminal | npm is not shipped, and those tools are not on the terminal's PATH. | Use Python and Git, which are on the PATH. |
 | `git push` or `git clone` over ssh fails | `ssh` does not start inside the sandbox. | Use an HTTPS remote. |
 | A site or a local address (LAN, `localhost` model server on your PC) is refused | On Public networks traffic goes only through code-sbx's proxy, which refuses local network addresses. | See [Network](#network). Run a model server inside the sandbox instead. |
 | A moved project folder does not work | A cut-and-pasted folder keeps its old permissions. | Copy it again to a new name (see [Your projects](#your-projects)). |
-| code-sbx does not start | The launch self-test refuses to start when an isolation check fails, or a crashed session left changes behind. | After a crash, run `.\code-sbx.exe cleanup-host`. Otherwise run `.\code-sbx.exe report` and see [Reporting a bug](#reporting-a-bug). |
+| "code-sbx did not open because a safety check did not pass." | The launch self-test found that one of its isolation checks did not pass. code-sbx never retries this and never starts the IDE after it. | Restart Windows. If it keeps happening, press **Details**, write the report and see [Reporting a bug](#reporting-a-bug). |
+| code-sbx does not start and shows nothing | Rare: the start failed before any window could show. | Run `.\code-sbx.exe report` and see [Reporting a bug](#reporting-a-bug). |
+
+**Repairs happen by themselves.** Before every start code-sbx quietly repairs what an earlier crash (power loss, a killed process) may have left: the window-station access entry, a stale drive letter and label, and stale crash files. You do not need to run anything. It writes what it found only to `data\security.log` and shows nothing, apart from the start screen's "removing leftovers" line. It never removes the AppContainer profile; only `cleanup-host --profile` does.
+
+**A calm message instead of an error box.** If a start fails, code-sbx first retries a temporary problem (for example Windows' window station that is missing for a moment, or a local port or the proxy that did not start) by itself for up to about a minute; the start screen says "waiting for Windows". Only a problem that stays gets one dialog with plain words and three buttons:
+
+- **Try again** runs the whole start again.
+- **Details** shows the technical text (failing step, error codes, the path of `data\security.log`) and offers **Write report**, which writes `data\report-<time>.txt` and opens it in Notepad (the same as `.\code-sbx.exe report`; nothing is sent anywhere).
+- **Close** ends it.
+
+A failed launch self-test (a safety check that did not pass) is never retried into a launch and never bypassed; it shows its own message ("code-sbx did not open because a safety check did not pass"). A problem that is not clearly temporary is not retried either.
 
 ### Known limits (read first)
 
@@ -130,7 +141,7 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
    ```powershell
    .\code-sbx.exe setup
    ```
-2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). The prompt is `Proceed? [y/N]:`. Type `y` and press Enter; pressing Enter alone means No and setup stops. Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it.
+2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). The prompt is `Proceed? [y/N]:`. Type `y` and press Enter; pressing Enter alone means No and setup stops. Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it. The question is asked once; if the profile already exists but the log was lost, code-sbx records it again without asking.
 
    Each session also makes temporary changes while it runs; see [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc).
 3. Setup then downloads six components (plus Node's licence file) from their publishers, checks each file against a SHA-256 value fixed in code-sbx, and installs them into `tools\`:
@@ -204,9 +215,9 @@ Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and lin
 
 `--accept-host-changes` works with `open`, `shell`, `setup` and `self-test --isolation` and gives the one-time HKCU consent without a prompt.
 
-Every start runs crash recovery and a launch self-test first. The self-test checks from inside the sandbox that opening your window station and desktop, reading the clipboard (including the route through a terminal console that has received a focus report), and reading a test file outside the sandbox all fail. If one of them works, or the clipboard route check cannot run, code-sbx does not start.
+Every start runs crash recovery and a launch self-test first. The self-test checks from inside the sandbox that opening your window station and desktop, reading the clipboard (including the route through a terminal console that has received a focus report), and reading a test file outside the sandbox all fail. If one of them works, or the clipboard route check cannot run, code-sbx does not start (and does not retry).
 
-**After a crash** (power loss, a killed process): run `.\code-sbx.exe cleanup-host` once. The next normal start also repairs the leftovers it can find.
+**After a crash** (power loss, a killed process): nothing to do. The next start repairs the leftovers automatically (see [Troubleshooting](#troubleshooting)). `.\code-sbx.exe cleanup-host` does the same by hand, and `--dry-run` shows what it would remove.
 
 **Agent sign-ins** use the paste-code flow: the sign-in page opens in your normal browser (code-sbx asks first), and you paste the code back into the IDE.
 
@@ -388,7 +399,7 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - If the IDE server stops, the window shows a message and the session ends (no automatic restart).
 - The WebView2 right-click menu and DevTools are off. In extension panels, paste with Ctrl+V; paste from their own right-click menus is blocked. The editor's context-menu Paste is blocked too.
 - File downloads and file pickers of the browser view are blocked; "Show Local" in Open Folder does not work.
-- Crash recovery: if code-sbx itself crashes, run `cleanup-host` (see above).
+- Crash recovery: if code-sbx itself crashes, the next start repairs the leftovers by itself; `cleanup-host` does the same by hand (see above).
 
 <br>
 
