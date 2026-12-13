@@ -59,6 +59,7 @@ Requirements: Windows 10 or 11 (no administrator password needed).
 - **One window at a time.** Closing the window stops everything inside.
 - **Paste with Ctrl+V.** Right-click Paste doesn't work in most places. Programs inside can't read your clipboard, but they can see what you paste in.
 - **Git:** use `https://` links. `git@` (SSH) links don't work.
+- **Search:** `rg` (ripgrep) is available in the terminal for fast code search. code-sbx doesn't change how agents search on their own: Claude Code keeps using its built-in ripgrep (`USE_BUILTIN_RIPGREP` is left unset). To make Claude Code use the shared `rg` instead, set `USE_BUILTIN_RIPGREP=0` yourself.
 - **Python:** install packages in a virtual environment. In the editor's terminal:
   ```powershell
   python -m venv .venv

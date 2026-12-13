@@ -143,6 +143,8 @@ pub fn sandbox_path_entries(dist_root: &Path, system_root: &str, cmd_shim: bool)
         format!(r"{system_root}\System32"),
         system_root.to_string(),
         format!(r"{system_root}\System32\WindowsPowerShell\v1.0"),
+        // ripgrep (`rg.exe`, the only file setup puts there); last so it never shadows anything above
+        s(dist_root.join("tools").join("bin")),
     ];
     shim.into_iter().chain(rest).collect()
 }
@@ -345,7 +347,7 @@ mod tests {
             Some(dist.join("tools").join("link").join("code-sbx-open.exe").to_string_lossy().as_ref())
         );
 
-        // PATH order: cmd shim, link tools (rundll32 shim), git ucrt64\bin (real git.exe), git cmd (launcher), python, python\Scripts, System32, Windows, PS 5.1
+        // PATH order: cmd shim, link tools (rundll32 shim), git ucrt64\bin (real git.exe), git cmd (launcher), python, python\Scripts, System32, Windows, PS 5.1, tools\bin (rg, last)
         let path = get("PATH").unwrap();
         let parts: Vec<&str> = path.split(';').collect();
         let git = dist.join("tools").join("git");
@@ -362,6 +364,7 @@ mod tests {
             r"C:\WINDOWS\System32".to_string(),
             r"C:\WINDOWS".to_string(),
             r"C:\WINDOWS\System32\WindowsPowerShell\v1.0".to_string(),
+            dist.join("tools").join("bin").to_string_lossy().to_string(),
         ];
         assert_eq!(parts, want.iter().map(String::as_str).collect::<Vec<_>>());
 
