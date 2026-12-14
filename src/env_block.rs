@@ -36,6 +36,17 @@ const SANDBOX_HOST_VARS: &[&str] = &[
     "OS",
 ];
 
+/// Quiet settings for common tools (no progress bars, update notices or banners).
+const QUIET_ENV: &[(&str, &str)] = &[
+    ("PIP_PROGRESS_BAR", "off"),
+    ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
+    ("NPM_CONFIG_PROGRESS", "false"),
+    ("NPM_CONFIG_FUND", "false"),
+    ("NPM_CONFIG_UPDATE_NOTIFIER", "false"),
+    ("CARGO_TERM_PROGRESS_WHEN", "never"),
+    ("DOTNET_NOLOGO", "1"),
+];
+
 /// Folder of the sandbox profile: TEMP, APPDATA, LOCALAPPDATA, HOME, USERPROFILE live here.
 pub fn sandbox_home_dir(dist_root: &Path) -> PathBuf {
     dist_root.join("data").join("sandbox-home")
@@ -212,6 +223,10 @@ pub fn build_sandbox_env_map(
     // (Claude shows "Exit code 5"). The extension's own opt-out switch makes it start PowerShell directly instead.
     insert_ci(&mut map, "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1");
     insert_ci(&mut map, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+    // Less output noise for agents (progress bars, update notices, banners); also affects the user's terminal
+    for (k, v) in QUIET_ENV {
+        insert_ci(&mut map, k, v);
+    }
     // H22: Python's webbrowser (and other BROWSER users) call the staged helper
     insert_ci(&mut map, "BROWSER", &crate::link::browser_env_value(dist_root));
     // 6c: the bundled Python's ssl verifies against the Windows stores, which Windows fills lazily (a fresh PC
@@ -340,6 +355,17 @@ mod tests {
         assert_eq!(get("CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(), Some("1"));
         assert_eq!(get("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER").as_deref(), Some("1"));
         assert_eq!(get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref(), Some("1"));
+        for (k, v) in [
+            ("PIP_PROGRESS_BAR", "off"),
+            ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
+            ("NPM_CONFIG_PROGRESS", "false"),
+            ("NPM_CONFIG_FUND", "false"),
+            ("NPM_CONFIG_UPDATE_NOTIFIER", "false"),
+            ("CARGO_TERM_PROGRESS_WHEN", "never"),
+            ("DOTNET_NOLOGO", "1"),
+        ] {
+            assert_eq!(get(k).as_deref(), Some(v), "{k}");
+        }
         assert_eq!(get("GIT_AUTHOR_NAME").as_deref(), Some("T"));
 
         assert_eq!(
