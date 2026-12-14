@@ -632,6 +632,213 @@ pub fn format_result(r: &ExecResult, timeout_s: u64) -> (String, bool) {
     (text, r.timed_out || r.exit != Some(0))
 }
 
+// ------------------------------------------------------------------ output shaping
+
+/// Inline budget (characters, stdout + stderr) before the middle of the output is left out.
+pub const INLINE_BUDGET: usize = 24_000;
+/// Spill files kept in `shell-output`.
+pub const SPILL_KEEP: usize = 20;
+
+/// Remove ANSI/VT escape sequences (CSI, OSC up to BEL or ST, other ESC sequences) and fold
+/// carriage-return progress: in a line only the text after the last lone `\r` stays (`\r\n` is
+/// a normal line end).
+pub fn clean_output(s: &str) -> String {
+    let mut plain = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('[') => {
+                // parameters, intermediates, one final byte 0x40..=0x7E
+                for n in it.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(n) = it.next() {
+                    if n == '\u{7}' {
+                        break;
+                    }
+                    if n == '\u{1b}' {
+                        if it.peek() == Some(&'\\') {
+                            it.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            Some(n) if ('\u{20}'..='\u{2f}').contains(&n) => {
+                // e.g. ESC ( B: intermediates, then one final character
+                while it.peek().is_some_and(|p| ('\u{20}'..='\u{2f}').contains(p)) {
+                    it.next();
+                }
+                it.next();
+            }
+            _ => {}
+        }
+    }
+    if !plain.contains('\r') {
+        return plain;
+    }
+    let mut out = String::with_capacity(plain.len());
+    for line in plain.split_inclusive('\n') {
+        let (body, eol) = match line.strip_suffix("\r\n") {
+            Some(b) => (b, "\r\n"),
+            None => match line.strip_suffix('\n') {
+                Some(b) => (b, "\n"),
+                None => (line, ""),
+            },
+        };
+        let body = body.trim_end_matches('\r');
+        out.push_str(body.rsplit('\r').next().unwrap_or(body));
+        out.push_str(eol);
+    }
+    out
+}
+
+/// Largest char boundary at or below `i`.
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Head and tail of one stream: about `keep` characters in total, 1/4 head and 3/4 tail, cut at
+/// line boundaries where that loses at most half of a piece, and always at char boundaries. One
+/// marker line sits in between. A text of at most `keep` characters is returned unchanged.
+pub fn shorten(s: &str, keep: usize, where_full: &str) -> String {
+    if s.chars().count() <= keep {
+        return s.to_string();
+    }
+    let head_chars = keep / 4;
+    let tail_chars = keep - head_chars;
+    let byte_at = |n: usize| s.char_indices().nth(n).map_or(s.len(), |(i, _)| i);
+    let mut head_end = byte_at(head_chars);
+    if let Some(nl) = s[..head_end].rfind('\n') {
+        if nl + 1 > head_end / 2 {
+            head_end = nl + 1;
+        }
+    }
+    let total_chars = s.chars().count();
+    let mut tail_start = byte_at(total_chars - tail_chars).max(head_end);
+    if tail_start > 0 && !s[..tail_start].ends_with('\n') {
+        if let Some(nl) = s[tail_start..].find('\n') {
+            if nl + 1 <= (s.len() - tail_start) / 2 {
+                tail_start += nl + 1;
+            }
+        }
+    }
+    tail_start = floor_boundary(s, tail_start);
+    let middle = &s[head_end..tail_start];
+    let lines = middle.matches('\n').count() + usize::from(!middle.is_empty() && !middle.ends_with('\n'));
+    let mut out = String::with_capacity(keep * 4 + 200);
+    out.push_str(&s[..head_end]);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!("[... {lines} lines / {} bytes omitted; {where_full} ...]\n", middle.len()));
+    out.push_str(&s[tail_start..]);
+    out
+}
+
+/// Whether the cleaned streams are over the inline budget.
+pub fn over_budget(stdout: &str, stderr: &str) -> bool {
+    stdout.chars().count() + stderr.chars().count() > INLINE_BUDGET
+}
+
+/// Shape the two cleaned streams for the answer; `where_full` is the text of the marker that says
+/// where the full output is. Within the budget both are returned as they are.
+pub fn shape_streams(stdout: &str, stderr: &str, where_full: &str) -> (String, String) {
+    let (a, b) = (stdout.chars().count(), stderr.chars().count());
+    if a + b <= INLINE_BUDGET {
+        return (stdout.to_string(), stderr.to_string());
+    }
+    let half = INLINE_BUDGET / 2;
+    let (ka, kb) = if a <= half {
+        (a, INLINE_BUDGET - a)
+    } else if b <= half {
+        (INLINE_BUDGET - b, b)
+    } else {
+        let ka = INLINE_BUDGET * a / (a + b);
+        (ka, INLINE_BUDGET - ka)
+    };
+    (shorten(stdout, ka, where_full), shorten(stderr, kb, where_full))
+}
+
+static SPILL_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `<sandbox home>\code-sbx\shell-output` (next to `mcp-shell.log`).
+pub fn spill_dir(sandbox_home: &Path) -> PathBuf {
+    sandbox_home.join("code-sbx").join("shell-output")
+}
+
+/// Write the full cleaned output to `dir\<timestamp>-<n>.txt`, then keep only the newest `keep`
+/// files. Returns the absolute path of the new file.
+pub fn write_spill(dir: &Path, stdout: &str, stderr: &str, keep: usize) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let stamp: String = utc_stamp().chars().filter(|c| c.is_ascii_digit() || *c == 'T' || *c == 'Z').collect();
+    let text = format!("{stdout}\n--- stderr ---\n{stderr}");
+    let mut last_err = String::new();
+    for _ in 0..1000 {
+        let n = SPILL_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let path = dir.join(format!("{stamp}-{n:04}.txt"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                drop(f);
+                rotate_spill(&dir, keep);
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => last_err = format!("cannot create {}: {e}", path.display()),
+        }
+        break;
+    }
+    Err(if last_err.is_empty() { "no free file name".to_string() } else { last_err })
+}
+
+/// Delete all but the newest `keep` `*.txt` files (names sort by time, then number).
+fn rotate_spill(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    let drop_n = names.len().saturating_sub(keep);
+    for n in &names[..drop_n] {
+        let _ = std::fs::remove_file(dir.join(n));
+    }
+}
+
+/// Clean both streams and, unless `full_output`, shape them (writing the spill file when
+/// something is left out). `spill` is the target folder, when known.
+pub fn shape_result(r: &mut ExecResult, full_output: bool, spill: Option<&Path>) {
+    r.stdout = clean_output(&r.stdout);
+    r.stderr = clean_output(&r.stderr);
+    if full_output || !over_budget(&r.stdout, &r.stderr) {
+        return;
+    }
+    let where_full = match spill {
+        Some(d) => match write_spill(d, &r.stdout, &r.stderr, SPILL_KEEP) {
+            Ok(p) => format!("full output: {}", p.display()),
+            Err(e) => format!("the full output could not be saved: {e}"),
+        },
+        None => "the full output could not be saved: no home folder".to_string(),
+    };
+    (r.stdout, r.stderr) = shape_streams(&r.stdout, &r.stderr, &where_full);
+}
+
 // ------------------------------------------------------------------ MCP protocol
 
 const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -643,6 +850,8 @@ pub struct ToolCall {
     pub command: String,
     pub cwd: String,
     pub timeout_s: u64,
+    /// Skip the shortening: the cleaned output up to `OUTPUT_CAP` per stream.
+    pub full_output: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -658,12 +867,13 @@ pub fn tools_json() -> String {
         format!(
             "{{\"type\":\"object\",\"properties\":{{\"command\":{{\"type\":\"string\",\"description\":{}}},\
              \"cwd\":{{\"type\":\"string\",\"description\":\"Working directory: the project folder (default: the open workspace folder)\"}},\
-             \"timeout_s\":{{\"type\":\"integer\",\"minimum\":1,\"maximum\":{MAX_TIMEOUT_S},\"description\":\"Timeout in seconds (default {DEFAULT_TIMEOUT_S}, max {MAX_TIMEOUT_S}); the process tree is ended on a timeout\"}}}},\
+             \"timeout_s\":{{\"type\":\"integer\",\"minimum\":1,\"maximum\":{MAX_TIMEOUT_S},\"description\":\"Timeout in seconds (default {DEFAULT_TIMEOUT_S}, max {MAX_TIMEOUT_S}); the process tree is ended on a timeout\"}},\
+             \"full_output\":{{\"type\":\"boolean\",\"description\":\"true: return the whole output without shortening (default false)\"}}}},\
              \"required\":[\"command\"]}}",
             format_json_string(what)
         )
     };
-    let common = "Returns the exit code, stdout and stderr (each capped at 1 MiB). stdin is closed, so programs that wait for input fail at once.";
+    let common = "Returns the exit code, stdout and stderr (each capped at 1 MiB). Long output is shortened (start and end kept, the full text saved to a file named in the output); pass full_output=true to get it all. stdin is closed, so programs that wait for input fail at once.";
     let run = format!("Run a command with PowerShell 5.1 (powershell.exe -NoProfile). {TOOL_NOTE} {common}");
     let run_cmd = format!(
         "Run a command with cmd.exe (cmd /d /s /c). {TOOL_NOTE} In cmd use bare program names or X:\\ paths; \
@@ -857,14 +1067,21 @@ impl Server {
             None | Some(Json::Null) => DEFAULT_TIMEOUT_S,
             Some(v) => timeout_secs(v).ok_or_else(|| "error: `timeout_s` must be a number".to_string())?,
         };
-        Ok(ToolCall { kind, command, cwd, timeout_s })
+        let full_output = match args.and_then(|a| a.get("full_output")) {
+            None | Some(Json::Null) => false,
+            Some(Json::Bool(b)) => *b,
+            Some(_) => return Err("error: `full_output` must be true or false".into()),
+        };
+        Ok(ToolCall { kind, command, cwd, timeout_s, full_output })
     }
 }
 
 /// The real runner: executes the command, logs the call (never the output) and formats the result.
 pub fn exec_runner(log: Logger) -> Runner {
+    let spill = std::env::var_os("USERPROFILE").map(|h| spill_dir(Path::new(&h)));
     Box::new(move |c: &ToolCall| {
-        let r = run_command(c.kind, &c.command, &c.cwd, Duration::from_secs(c.timeout_s));
+        let mut r = run_command(c.kind, &c.command, &c.cwd, Duration::from_secs(c.timeout_s));
+        shape_result(&mut r, c.full_output, spill.as_deref());
         let (text, is_error) = format_result(&r, c.timeout_s);
         let cmd_log = clip(&c.command, LOG_FIELD_MAX);
         log.line(&format!(
@@ -1219,6 +1436,134 @@ mod tests {
         assert!(s.contains("{\necho hi\n$global:SbxExit=") && s.contains("OutputEncoding") && s.ends_with("exit $global:SbxExit"));
         let too_long = "x".repeat(20_000);
         assert!(build_command(Kind::Run, &too_long, r"C:\").is_err());
+    }
+
+    // ---- output shaping
+
+    fn exec(stdout: &str, stderr: &str) -> ExecResult {
+        ExecResult {
+            exit: Some(0),
+            timed_out: false,
+            spawn_error: None,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            stdout_bytes: 0,
+            stderr_bytes: 0,
+            duration: Duration::ZERO,
+            tree: Vec::new(),
+            killed: Vec::new(),
+        }
+    }
+
+    fn spill_test_dir(name: &str) -> PathBuf {
+        let d = std::env::current_dir().unwrap().join(".tmp").join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn the_cleaner_strips_escapes_and_folds_progress() {
+        assert_eq!(clean_output("\u{1b}[31mred\u{1b}[0m \u{1b}[1;32mgreen\u{1b}[K"), "red green");
+        assert_eq!(clean_output("a\u{1b}]0;title\u{7}b\u{1b}]8;;http://x\u{1b}\\c"), "abc");
+        assert_eq!(clean_output("a\u{1b}(Bb\u{1b}=c"), "abc");
+        assert_eq!(clean_output("10%\r50%\r100%\ndone\n"), "100%\ndone\n");
+        assert_eq!(clean_output("one\r\ntwo\r\n"), "one\r\ntwo\r\n");
+        assert_eq!(clean_output("p1\rp2\r\nx"), "p2\r\nx");
+        assert_eq!(clean_output("abc\r"), "abc");
+        assert_eq!(clean_output("plain \u{e4}\u{20ac}"), "plain \u{e4}\u{20ac}");
+    }
+
+    #[test]
+    fn within_the_budget_nothing_changes() {
+        let a = "x\n".repeat(6_000);
+        let b = "y\n".repeat(6_000);
+        assert_eq!(a.chars().count() + b.chars().count(), INLINE_BUDGET);
+        let mut r = exec(&a, &b);
+        shape_result(&mut r, false, None);
+        assert_eq!((r.stdout.as_str(), r.stderr.as_str()), (a.as_str(), b.as_str()));
+    }
+
+    #[test]
+    fn over_the_budget_head_and_tail_stay_with_a_marker() {
+        let out: String = (1..=10_000).map(|i| format!("line {i:05}\n")).collect();
+        let (o, e) = shape_streams(&out, "err\n", "full output: X:\\f.txt");
+        assert_eq!(e, "err\n", "a small stream is kept whole");
+        assert!(o.starts_with("line 00001\n") && o.ends_with("line 10000\n"), "{}", &o[o.len() - 30..]);
+        let marker = o.lines().find(|l| l.starts_with("[... ")).expect("marker");
+        assert!(marker.ends_with("; full output: X:\\f.txt ...]"), "{marker}");
+        // counts: kept pieces + omitted = the original
+        let kept: usize = o.lines().filter(|l| l.starts_with("line ")).count();
+        let n: usize = marker.trim_start_matches("[... ").split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(kept + n, 10_000, "{marker}");
+        let bytes: usize = marker.split(" / ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(o.len() - marker.len() - 1 + bytes, out.len());
+        assert!(o.chars().count() <= INLINE_BUDGET - 4 + 120, "{}", o.chars().count());
+        // the tail is the larger part
+        let head_lines = o.lines().take_while(|l| l.starts_with("line ")).count();
+        assert!(head_lines * 2 < kept, "{head_lines} of {kept}");
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_multibyte_char_and_a_long_line_is_cut_hard() {
+        let euro = "\u{20ac}".repeat(40_000);
+        let s = shorten(&euro, 1001, "w");
+        assert!(s.contains("[... 1 lines / ") && s.chars().filter(|c| *c == '\u{20ac}').count() == 1001, "{}", s.chars().count());
+        let mixed: String = "a\u{20ac}\u{1f600}".repeat(20_000);
+        let s = shorten(&mixed, 999, "w");
+        assert!(s.starts_with('a') && s.contains("omitted"));
+        let line = format!("{}\n", "z".repeat(100_000));
+        let s = shorten(&line, 4_000, "w");
+        assert!(s.chars().count() < 4_200 && s.contains("lines /"), "{}", s.len());
+    }
+
+    #[test]
+    fn the_spill_keeps_the_newest_twenty_files() {
+        let dir = spill_test_dir("spill-rot");
+        let mut paths = Vec::new();
+        for i in 0..21 {
+            paths.push(write_spill(&dir, &format!("out {i}"), "err", SPILL_KEEP).unwrap());
+        }
+        assert!(paths[0].is_absolute());
+        assert!(!paths[0].exists(), "the oldest is gone");
+        assert!(paths[1].exists() && paths[20].exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), SPILL_KEEP);
+        let text = std::fs::read_to_string(&paths[20]).unwrap();
+        assert_eq!(text, "out 20\n--- stderr ---\nerr");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_big_result_is_spilled_and_full_output_bypasses_the_shaping() {
+        let dir = spill_test_dir("spill-big");
+        let big = "0123456789\n".repeat(5_000);
+        let mut r = exec(&big, "");
+        shape_result(&mut r, false, Some(&dir));
+        assert!(r.stdout.contains("omitted; full output: ") && r.stdout.chars().count() < 25_000, "{}", r.stdout.len());
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1);
+        assert!(std::fs::read_to_string(files[0].path()).unwrap().starts_with(&big));
+        let mut r = exec(&big, "");
+        shape_result(&mut r, true, Some(&dir));
+        assert_eq!(r.stdout, big);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no new spill file");
+        // an unwritable target is named in the marker and the output is still shaped
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let mut r = exec(&big, "");
+        shape_result(&mut r, false, Some(&blocker.join("sub")));
+        assert!(r.stdout.contains("could not be saved") && r.stdout.contains("omitted"), "{}", &r.stdout[..300]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_output_is_read_from_the_arguments() {
+        let (mut s, calls) = fake_server(None);
+        one(&mut s, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run","arguments":{"command":"a","full_output":true}}}"#);
+        one(&mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run","arguments":{"command":"a"}}}"#);
+        assert!(calls.borrow()[0].full_output && !calls.borrow()[1].full_output);
+        let r = one(&mut s, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run","arguments":{"command":"a","full_output":"yes"}}}"#);
+        assert_eq!(r.get("result").unwrap().get("isError"), Some(&Json::Bool(true)));
+        assert_eq!(calls.borrow().len(), 2);
     }
 
     // ---- real execution (host, plain processes; the sandbox is tested by the host test)
