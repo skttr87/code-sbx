@@ -916,6 +916,9 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         let (timer, log, diag) = (timer.clone(), timing_log.clone(), diag.clone());
         Arc::new(move || {
             log.log(&format!("{} {}", crate::netutil::local_stamp(), timer.line(timer.elapsed())));
+            if let Some(l) = crate::nul_fallback::log_line() {
+                log.log(&format!("{} {l}", crate::netutil::local_stamp()));
+            }
             if let Some(d) = &diag {
                 for l in timer.detail_lines() {
                     d.note(&l);

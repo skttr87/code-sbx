@@ -822,6 +822,8 @@ impl Session {
         crate::cmdshim::stage_cmd_shim(dist, &probe_exe)?;
         // M011 6b: the bundled Python's product-owned sitecustomize.py (an existing install gets the current file)
         crate::setup::stage_sitecustomize(&dist.join("tools").join("python"))?;
+        // the node preload for sandboxes where NUL is closed to AppContainers (tools\ is RX for the sandbox)
+        crate::nul_fallback::stage(dist)?;
         crate::launch_timing::record("install", lap.elapsed());
         lap = Instant::now();
 
@@ -1037,6 +1039,9 @@ impl Session {
         items.extend(host_items.into_inner());
         crate::launch_timing::record("probe", t_probe.elapsed());
         if let Ok((_, out)) = &ran {
+            if let Some(ok) = crate::nul_fallback::parse_probe_line(out) {
+                crate::nul_fallback::record(ok);
+            }
             // the probe's own sub-timings (its own line; the result parser never sees it)
             for (k, ms) in crate::launch_timing::parse_probe_timing(out) {
                 match k.as_str() {

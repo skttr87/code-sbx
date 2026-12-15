@@ -417,6 +417,10 @@ fn raw_report(dist_root: &Path, opts: &ReportOptions) -> String {
     for l in crate::selftest::host_free_summary() {
         s.push_str(&format!("  {l}\n"));
     }
+    // the NUL device result of the last launch (from security.log; it can be older than the tail below)
+    let sec = tail_of(&dist_root.join("data").join(crate::watcher::SECURITY_LOG_FILE), 5000);
+    let nul = crate::nul_fallback::last_log_line(&sec).unwrap_or_else(|| "NUL device: not checked yet (no launch logged)".to_string());
+    s.push_str(&format!("\n{nul}\n"));
     if opts.isolation {
         s.push('\n');
         s.push_str(&crate::isolation::build_isolation_report(dist_root, opts.accept_host_changes).render());

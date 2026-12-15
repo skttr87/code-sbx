@@ -170,7 +170,9 @@ impl IdeServer {
             .map(|out| out.join("vs").join("workbench").join("contrib").join("terminal").join("common").join("scripts").join("shellIntegration.ps1"))
             .unwrap_or_default();
         let ps_integration = ps_integration.to_string_lossy().into_owned();
-        let mut env: Vec<(&str, &str)> = vec![("NODE_OPTIONS", NODE_OPTIONS), (crate::seed::PS_INTEGRATION_ENV, &ps_integration)];
+        // + the NUL fallback preload (nodes of the sandbox where `\\.\NUL` is closed to AppContainers)
+        let node_options = crate::nul_fallback::node_options(NODE_OPTIONS, dist_root);
+        let mut env: Vec<(&str, &str)> = vec![("NODE_OPTIONS", node_options.as_str()), (crate::seed::PS_INTEGRATION_ENV, &ps_integration)];
         env.extend_from_slice(extra_env);
         before_spawn();
         let proc = session.spawn_background(&paths.node, &cmdline, Path::new(&session.drive_root), &env)?;

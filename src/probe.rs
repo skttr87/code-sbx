@@ -471,6 +471,8 @@ pub fn run(args: &[String]) -> i32 {
         (ProbeItem::Canary, read_canary(args.first().map(String::as_str))),
     ];
     println!("{}", format_probe_line(&items, &gather_info(formats)));
+    // information only (own line, never judged): can the sandbox open the NUL device?
+    println!("{}", crate::nul_fallback::probe_line(crate::nul_fallback::nul_accessible()));
     // M016: the probe's own timing, on a line of its own (milliseconds; the host's result parser ignores it)
     let part = |i: usize| OLE_PARTS_MS[i].load(std::sync::atomic::Ordering::SeqCst);
     println!(

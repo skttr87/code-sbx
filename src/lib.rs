@@ -42,6 +42,7 @@ pub mod netmode;
 mod net_tests;
 pub mod netproxy;
 pub mod netutil;
+pub mod nul_fallback;
 pub mod offender;
 pub mod open;
 pub mod probe;
