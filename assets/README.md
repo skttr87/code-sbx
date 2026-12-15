@@ -1,6 +1,6 @@
 # <img src="branding/icon.svg" width="40" height="40" alt="" align="top"> code-sbx
 
-[![Latest release](https://img.shields.io/github/v/release/skttr87/code-sbx)](https://github.com/skttr87/code-sbx/releases)
+[![Latest release](https://img.shields.io/github/v/release/skttr87/code-sbx)](https://github.com/skttr87/code-sbx/releases/latest)
 [![Licence: FCL-1.0-ALv2](https://img.shields.io/badge/licence-FCL--1.0--ALv2-blue)](LICENSE)
 [![Platform: Windows 11 x64](https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4)](#get-started)
 [![CI](https://github.com/skttr87/code-sbx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skttr87/code-sbx/actions/workflows/ci.yml)
@@ -10,7 +10,7 @@
 
 Source-available under [FCL-1.0-ALv2](LICENSE). Created by Ihsan.
 
-[Get started](#get-started) | [Your first project](#your-first-project) | [Good to know](#good-to-know) | [If something goes wrong](#if-something-goes-wrong) | [Known limits](#known-limits) | [Full guide](https://github.com/skttr87/code-sbx/blob/0377effaec7c8cffd8d8d1d56c4498bba97a5b30/README.md)
+[Get started](#get-started) | [Your first project](#your-first-project) | [Good to know](#good-to-know) | [If something goes wrong](#if-something-goes-wrong) | [Known limits](#known-limits) | [Full guide](https://github.com/skttr87/code-sbx/blob/main/docs/GUIDE.md)
 
 ![code-sbx demo: inside the sandbox, listing C:\Users and writing to C:\ are refused; example.com answers 200 and the private address 10.0.0.1 is refused by the proxy](branding/demo.gif)
 
@@ -67,7 +67,7 @@ Requirements: Windows 10 or 11 (no administrator password needed).
   pip install <package>
   ```
 - **Node.js and npm** are not included yet.
-- **Local AI models (Ollama)** have to run inside code-sbx; see the [full guide](https://github.com/skttr87/code-sbx/blob/0377effaec7c8cffd8d8d1d56c4498bba97a5b30/README.md#local-ai-models-ollama).
+- **Local AI models (Ollama)** have to run inside code-sbx; see the [full guide](https://github.com/skttr87/code-sbx/blob/main/docs/GUIDE.md#local-ai-models-ollama).
 - **Projects made inside stay inside.** Files an agent wrote (for example Git hooks or build scripts) can run code if you open the project outside code-sbx. Take your work out with `git push`, or copy only the files you need.
 
 
@@ -80,7 +80,8 @@ Requirements: Windows 10 or 11 (no administrator password needed).
 | "code-sbx did not open because a safety check did not pass." | Restart Windows. If it happens again, press **Details**, then **Write report**, and [report it](#reporting-a-bug). |
 | Setup stops right away | Run `setup.bat` again and type `y` before Enter. |
 | A copied-in project doesn't open or shows "Access is denied" | You probably moved it. Copy it again under a new name. |
-| A website or a device on your network is refused | Expected on Public networks; see [Network](https://github.com/skttr87/code-sbx/blob/0377effaec7c8cffd8d8d1d56c4498bba97a5b30/README.md#network). |
+| A website or a device on your network is refused | Expected on Public networks; see [Network](https://github.com/skttr87/code-sbx/blob/main/docs/GUIDE.md#network). |
+| The Antigravity panel says "Couldn't load this view" with "spawn EPERM" | Update to code-sbx v0.1.5 or newer. |
 | Nothing happens at all | Open PowerShell in the code-sbx folder, run `.\code-sbx.exe report`, and [report it](#reporting-a-bug). |
 
 After a crash or power loss there is nothing to do: the next start cleans up by itself.
@@ -88,7 +89,7 @@ After a crash or power loss there is nothing to do: the next start cleans up by 
 
 ## Known limits
 
-code-sbx is a preview, tested so far on one PC (Windows 11 24H2). Bugs are expected.
+code-sbx is a preview, tested so far on two PCs (Windows 11 24H2 and 25H2). Bugs are expected.
 
 - It is not a virtual machine: it shares Windows with your PC.
 - Programs inside can see your Windows user name, your computer name and some Windows settings.
@@ -96,7 +97,7 @@ code-sbx is a preview, tested so far on one PC (Windows 11 24H2). Bugs are expec
 - All projects in `workspace` can see each other.
 - Company proxies are not supported for tools inside.
 
-All limits: [full guide](https://github.com/skttr87/code-sbx/blob/0377effaec7c8cffd8d8d1d56c4498bba97a5b30/README.md#known-limits) and [SECURITY.md](SECURITY.md). Provided as is, without warranty.
+All limits: [full guide](https://github.com/skttr87/code-sbx/blob/main/docs/GUIDE.md#known-limits) and [SECURITY.md](SECURITY.md). Provided as is, without warranty.
 
 
 ## Reporting a bug
@@ -115,7 +116,7 @@ code-sbx sends no usage data. Its own downloads are the setup files from GitHub 
 
 ## More
 
-The [full guide](https://github.com/skttr87/code-sbx/blob/0377effaec7c8cffd8d8d1d56c4498bba97a5b30/README.md) has the details: all commands, settings, network, Ollama, folders and logs, what code-sbx changes on your PC, performance numbers, and every known limit.
+The [full guide](https://github.com/skttr87/code-sbx/blob/main/docs/GUIDE.md) has the details: all commands, settings, network, Ollama, folders and logs, what code-sbx changes on your PC, performance numbers, and every known limit.
 
 
 ## Licence
