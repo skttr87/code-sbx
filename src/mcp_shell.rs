@@ -730,7 +730,7 @@ pub fn shorten(s: &str, keep: usize, where_full: &str) -> String {
     let mut tail_start = byte_at(total_chars - tail_chars).max(head_end);
     if tail_start > 0 && !s[..tail_start].ends_with('\n') {
         if let Some(nl) = s[tail_start..].find('\n') {
-            if nl + 1 <= (s.len() - tail_start) / 2 {
+            if nl < (s.len() - tail_start) / 2 {
                 tail_start += nl + 1;
             }
         }
