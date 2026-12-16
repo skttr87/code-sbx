@@ -3,8 +3,9 @@
 //! The File System Access API (`showDirectoryPicker`, `showOpenFilePicker`, `showSaveFilePicker`,
 //! `DataTransferItem.getAsFileSystemHandle`) would give the IDE page (served from the sandbox) read/write
 //! handles to a REAL host folder. It is closed in layers, each logged as `FSA-BLOCK <layer> APPLIED`:
-//! browser switches, injected script, permission deny, profile wipe. Plain `<input type=file>` stays (the
-//! user's own choice of a file; it gives `File` objects, never handles).
+//! browser switches, injected script, permission deny, profile wipe. Single and multiple file picks
+//! (`<input type=file>`, `File` objects, never handles) and file drops stay; folder picks (`webkitdirectory`)
+//! and folder drops are refused by the injected script.
 
 /// COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE (WebView2.h, SDK 1.0.4314.35)
 pub const PERMISSION_FILE_READ_WRITE: i32 = 8;
@@ -31,6 +32,73 @@ try {
   var D = window.DataTransferItem && window.DataTransferItem.prototype;
   if (D) { Object.defineProperty(D, 'getAsFileSystemHandle', { value: rej, writable: false, configurable: false }); }
 } catch (e) { console.error('code-sbx fsa stub: ' + e); }
+// folder selection (a host folder handed to the page as File objects) is refused; single and multiple file
+// picks and file drops stay
+var fmsg = 'code-sbx: folder selection is disabled';
+var isDirInput = function (el) {
+  try {
+    return !!el && el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'file' &&
+      (el.webkitdirectory === true || el.hasAttribute('webkitdirectory') || el.hasAttribute('directory'));
+  } catch (e) { return false; }
+};
+try {
+  window.addEventListener('click', function (ev) {
+    try {
+      var t = ev.target, hit = false;
+      if (t && t.closest) {
+        var i = t.closest('input');
+        var lb = t.closest('label');
+        hit = isDirInput(i) || (!!lb && isDirInput(lb.control));
+      }
+      if (hit) { ev.preventDefault(); ev.stopImmediatePropagation(); console.warn(fmsg); }
+    } catch (e) {}
+  }, true);
+} catch (e) { console.error('code-sbx fsa stub: ' + e); }
+try {
+  var H = window.HTMLInputElement && window.HTMLInputElement.prototype;
+  if (H) {
+    var oc = H.click;
+    Object.defineProperty(H, 'click', { value: function () {
+      if (isDirInput(this)) { console.warn(fmsg); return; }
+      return oc.apply(this, arguments);
+    }, writable: true, configurable: true });
+    if (typeof H.showPicker === 'function') {
+      var os = H.showPicker;
+      Object.defineProperty(H, 'showPicker', { value: function () {
+        if (isDirInput(this)) { throw new DOMException(fmsg, 'NotAllowedError'); }
+        return os.apply(this, arguments);
+      }, writable: true, configurable: true });
+    }
+    var wd = Object.getOwnPropertyDescriptor(H, 'webkitdirectory');
+    if (wd) {
+      Object.defineProperty(H, 'webkitdirectory', { get: wd.get, set: function () {}, configurable: true, enumerable: wd.enumerable });
+    }
+  }
+} catch (e) { console.error('code-sbx fsa stub: ' + e); }
+try {
+  var I = window.DataTransferItem && window.DataTransferItem.prototype;
+  if (I && I.webkitGetAsEntry) {
+    var og = I.webkitGetAsEntry;
+    Object.defineProperty(I, 'webkitGetAsEntry', { value: function () {
+      var r = og.apply(this, arguments);
+      return (r && r.isDirectory === true) ? null : r;
+    }, writable: true, configurable: true });
+    window.addEventListener('drop', function (ev) {
+      try {
+        var items = ev.dataTransfer && ev.dataTransfer.items;
+        if (!items) { return; }
+        for (var k = 0; k < items.length; k++) {
+          if (items[k].kind !== 'file') { continue; }
+          var en = og.call(items[k]);
+          if (en && en.isDirectory === true) {
+            ev.preventDefault(); ev.stopImmediatePropagation(); console.warn(fmsg);
+            return;
+          }
+        }
+      } catch (e) {}
+    }, true);
+  }
+} catch (e) { console.error('code-sbx fsa stub: ' + e); }
 })();
 "#;
 
@@ -52,6 +120,15 @@ mod tests {
         assert!(s.contains("delete window[n]") && s.contains("value: undefined"));
         assert!(s.contains("getAsFileSystemHandle") && s.contains("value: rej"));
         assert!(s.contains("'code-sbx: local file system access is disabled'") && s.contains("'NotAllowedError'"));
+    }
+
+    #[test]
+    fn script_refuses_folder_picks_and_drops() {
+        let s = fsa_script();
+        for k in ["webkitdirectory", "webkitGetAsEntry", "showPicker", "addEventListener('drop'", "addEventListener('click'", "isDirectory"] {
+            assert!(s.contains(k), "{k}");
+        }
+        assert!(s.contains("stopImmediatePropagation") && s.contains("folder selection is disabled"));
     }
 
     #[test]
