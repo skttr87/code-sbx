@@ -35,7 +35,7 @@ Lately, AI coding agents seem to make more unpredictable, sometimes hallucinated
 
 ## Get started
 
-Requirements: Windows 10 or 11 (no administrator password needed).
+Requirements: Windows 11, or Windows 10 (designed for, not tested yet). No administrator password needed.
 
 1. Download & Unzip: Get the [latest release](https://github.com/skttr87/code-sbx/releases/latest) and unzip it to a folder outside your C: drive (for example, D:\code-sbx).
 2. First-Time Setup: Double-click `setup.bat`, type `y`, and press Enter to download the required tools (~450 MB). Close the window once it finishes.
@@ -66,7 +66,7 @@ Requirements: Windows 10 or 11 (no administrator password needed).
   .venv\Scripts\Activate.ps1
   pip install <package>
   ```
-- **Node.js and npm** are not included yet.
+- **Node.js and npm:** `node`, `npm` and `npx` work in the terminal and for agents. npm keeps its cache in a hidden `.npm` folder on the workspace drive. pnpm does not work inside.
 - **Local AI models (Ollama)** have to run inside code-sbx; see the [full guide](https://github.com/skttr87/code-sbx/blob/main/docs/GUIDE.md#local-ai-models-ollama).
 - **Projects made inside stay inside.** Files an agent wrote (for example Git hooks or build scripts) can run code if you open the project outside code-sbx. Take your work out with `git push`, or copy only the files you need.
 

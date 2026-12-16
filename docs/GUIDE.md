@@ -41,9 +41,10 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 2. Setup first asks once for permission to register a per-user Windows AppContainer profile (`CodeSbx.Cmd`, in your HKCU registry; no administrator rights). The prompt is `Proceed? [y/N]:`. Type `y` and press Enter; pressing Enter alone means No and setup stops. Add `--accept-host-changes` to agree without the prompt. This is recorded in `data\host-changes.log`, and `cleanup-host --profile` removes it. If the profile already exists but the log was lost, code-sbx records it again without asking.
 
    Each session also makes temporary changes while it runs; see [What code-sbx changes on your PC](#what-code-sbx-changes-on-your-pc).
-3. Setup then downloads six components (plus Node's licence file) from their publishers, checks each file against a SHA-256 value fixed in code-sbx, and installs them into `tools\`:
+3. Setup then downloads seven components (plus Node's licence file) from their publishers, checks each file against a SHA-256 value fixed in code-sbx, and installs them into `tools\`:
    - the VSCodium reh-web IDE server (after the hash check, code-sbx applies small compatibility patches to it),
    - Node.js (a code-sbx build of Node.js with one libuv fix; not an official Node.js release) and its licence file,
+   - npm (the Node.js package manager, from the npm registry),
    - the Microsoft WebView2 loader,
    - MinGit (Git for Windows, busybox variant),
    - Python (python-build-standalone),
@@ -56,7 +57,7 @@ Unpack the release zip into a folder you own on a local NTFS drive, for example 
 
 ## Your projects
 
-Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and links or junctions that point outside `workspace\`, are refused.
+Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and links or junctions that point outside `workspace\`, are refused. The `workspace` folder itself must be a real folder, not a link or junction.
 
 1. **Start a new project.** Make a new folder in `workspace\`, then open it:
 
@@ -104,7 +105,7 @@ Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and lin
      ```
      If the file already has an `env` block, add the line inside it. Keep a comma between entries.
   4. Start code-sbx again.
-- **node and npm.** Not shipped yet, and not on the terminal's PATH.
+- **node, npm and npx.** On the terminal's PATH and available to agents (Node.js 24, npm 12). npm keeps its cache and global installs (`npm install -g`) in a `.npm` folder at the root of the workspace drive; the IDE's Explorer hides it, the Open Folder box still lists it. npm 12 skips the install scripts of dependencies until you approve them (`npm install-scripts approve`, then `npm rebuild`). pnpm, and npm installs of a local folder (which need links), do not work inside; `npm install --install-links <folder>` does.
 - **Quieter output.** The sandbox turns off progress bars, update notices and banners of pip, npm, cargo and dotnet, so agents read less noise.
 - **Antigravity's `sbx-shell` tool.** Long command output is shortened for the agent: the start and the end are kept, and the full text is saved to a file whose path is named in the output (see [Folders and logs](#folders-and-logs)). The agent can ask for the whole output with `full_output=true`.
 - **Agents.** Install an agent extension (for example Claude Code or Antigravity) from Open VSX in the IDE's Extensions view and sign in with the paste-code flow: the sign-in page opens in your normal browser after you confirm, and you paste the code back into the IDE.
@@ -145,7 +146,7 @@ Changes apply at the next start.
 
 | Setting | Default | What it does |
 | :--- | :--- | :--- |
-| `[agents] environment_facts` | `true` | At every start, code-sbx gives the AI agents a short list of facts about the sandbox (for example that "Access is denied" outside the workspace drive is expected, that the clipboard cannot be read, and how to install tools). Claude Code and Cline read it from their own rules files (`~/.claude/rules` and `~/.cline/rules`), Antigravity and Gemini CLI from a marked block in their `GEMINI.md`; your own text there stays unchanged. In a test with Claude Code, the agent explained sandbox errors correctly in 35 of 35 runs with the facts and in 15 of 35 without, at about the same token use. Set to `false` to turn it off; the file and the block are removed at the next start. |
+| `[agents] environment_facts` | `true` | At every start, code-sbx gives the AI agents a short list of facts about the sandbox (for example that "Access is denied" outside the workspace drive is expected, that the clipboard cannot be read, and how to install tools). Claude Code and Cline read it from their own rules files (`~/.claude/rules` and `~/.cline/rules`), Antigravity and Gemini CLI from a marked block in their `GEMINI.md`; your own text there stays unchanged. In a test with Claude Code, the agent explained sandbox errors correctly in 35 of 35 runs with the facts and in 15 of 35 without, at about the same token use. Set to `false` to turn it off; at the next start the Claude Code and Cline files are removed, and the `GEMINI.md` block keeps only the one line that tells Antigravity to run commands through `sbx-shell`. |
 | `[identity] git_name`, `git_email` | empty | The name and email that Git uses for your commits inside the sandbox. Empty: Git's own setting applies. |
 | `[workspace] drive_letter` | `"X"` | The drive letter of your workspace inside the sandbox. If it is in use, code-sbx tries `Z:` and then letters downward. |
 | `[window] title_bar` | `"auto"` | Title bar colours: `"auto"` (follows the IDE theme), `"dark"`, `"light"` or `"system"`. |
@@ -160,16 +161,16 @@ An unknown or misspelled setting is ignored with a warning.
 
 How it works:
 
-- On Public networks (the Windows default) the sandbox is designed to have no direct network access. Traffic goes through code-sbx's proxy on your PC, which refuses local network addresses (your LAN, private ranges reached through a VPN, and the PC itself).
+- On Public networks (the Windows default) the sandbox is designed to have no direct network access. Traffic goes through code-sbx's proxy on your PC, which refuses local network addresses (your LAN, including its IPv6 addresses, private ranges reached through a VPN, and the PC itself).
 - The session sets `HTTPS_PROXY` and `HTTP_PROXY`. Tools that honour them work: curl, git, pip, npm, Node, Python, Claude Code, Antigravity and extension installs. PowerShell in the IDE terminal gets the proxy through its own terminal profile, "PowerShell (code-sbx)". Inside the sandbox, git and curl accept a certificate when its revocation status cannot be fetched; through the proxy this is always the case, so a revoked certificate can be accepted.
-- On Private or company (Domain) networks, and only when no Public network is connected, the sandbox has direct internet access. Windows blocks your own subnet, but other private ranges (for example reached through a VPN) stay reachable for programs that do not use the proxy. code-sbx picks the mode at launch and shows no warning.
-- If the network type changes during a session, the mode stays as launched until the next start. For example, a session started on Public that moves to Private can reach that network's own subnet.
+- On Private or company (Domain) networks, and only when no Public network is connected, the sandbox has direct internet access. Windows blocks your own subnet, but other private ranges (for example reached through a VPN) stay reachable for programs that do not use the proxy. code-sbx picks the mode at launch and writes it to `security.log`.
+- If the network type changes during a session, the mode stays as launched until the next start. For example, a session started on Public that moves to Private can reach that network's own subnet. If a Public network appears while a session runs in the Private/Domain mode, code-sbx shows a warning in the window (at most once every 10 minutes) and writes it to `security.log`; restart code-sbx to switch to the Public mode.
 
 Limits:
 
 - DNS lookups from inside still work.
 - Tools that ignore proxy settings cannot connect on Public networks.
-- PowerShell that an agent or a tool starts directly (for example `powershell.exe` run by Claude Code) gets no proxy; use curl or another tool that honours the proxy variables, or the IDE terminal. If you already set your own default terminal profile or profile list in the IDE, code-sbx leaves it alone and PowerShell in that terminal has no proxy.
+- PowerShell that an agent or a tool starts directly (for example `powershell.exe` run by Claude Code) gets no proxy (Antigravity's `sbx-shell` sets it for its own commands); use curl or another tool that honours the proxy variables, or the IDE terminal. If you already set your own default terminal profile or profile list in the IDE, code-sbx leaves it alone and PowerShell in that terminal has no proxy.
 - A terminal tab restored from an earlier session keeps its earlier profile and gets no proxy; open a new terminal.
 - Company networks and VPNs that Windows marks Private were not measured.
 - Claude Code's proxy use was checked with versions 2.1.337 and 2.1.346.
@@ -264,7 +265,7 @@ Measured on 2026-12-12 on one PC: AMD Ryzen 7 5800H (8 cores), 16 GB RAM, NVMe S
 | Deleting 2,000 small files, inside vs directly | 0.20 s vs 0.16 s (+29 %, about 0.02 ms more per file; median of 12 runs) |
 | Deleting one 200 MB file, inside vs directly | about the same (12 ms) |
 | Memory at idle (private) | about 270 MB for the programs inside the sandbox, about 400 MB for the IDE window (WebView2), about 7 MB for `code-sbx.exe` itself |
-| Disk | 0.7 MB zip. About 450 MB after setup (IDE server 200 MB, Node.js 89 MB, Git 83 MB, Python 62 MB); the IDE's profile and state add about 60 MB with use. |
+| Disk | 0.7 MB zip. About 460 MB after setup (IDE server 200 MB, Node.js 89 MB, Git 83 MB, Python 62 MB, npm 12 MB); the IDE's profile and state add about 60 MB with use. |
 
 
 ## When a start fails
@@ -328,4 +329,4 @@ code-sbx is a best-effort sandbox. These limits are known today (details in [SEC
 - Sign-ins that need a localhost callback do not work; the paste-code flow does. Token refresh after expiry is untested.
 - If the IDE server stops, the window shows a message and the session ends (no automatic restart).
 - The WebView2 right-click menu and DevTools are off. In extension panels, paste with Ctrl+V; paste from their own right-click menus is blocked. The editor's context-menu Paste is blocked too.
-- File downloads and file pickers of the browser view are blocked; "Show Local" in Open Folder does not work.
+- File downloads are blocked. Folders cannot be picked or dropped into the window; single files can (for example to attach a file in an agent chat). "Show Local" in Open Folder does not work.

@@ -200,6 +200,19 @@ Licence:  MIT or Unlicense (dual licensed)
 Download: https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip
 Source:   https://github.com/BurntSushi/ripgrep
 
+-------------------------------------------------------------------------------
+A7. npm
+-------------------------------------------------------------------------------
+What:     The npm package manager (the package's own files, including the
+          dependencies it bundles in node_modules), run by code-sbx's Node.js.
+Version:  12.2.3
+Licence:  Artistic License 2.0 (npm), plus the licences of the dependencies
+          bundled in the package (each in its own folder under
+          tools\npm\node_modules)
+Download: https://registry.npmjs.org/npm/-/npm-12.2.3.tgz
+Installed licence: tools\npm\LICENSE
+Source:   https://github.com/npm/cli
+
 ===============================================================================
 PART B. BUILT INTO code-sbx.exe
 ===============================================================================
@@ -261,8 +274,9 @@ PART C. THIRD-PARTY TERMS: AI AGENT EXTENSIONS
 ===============================================================================
 
 code-sbx installs no extensions. The AI agent extensions that code-sbx
-supports, Claude Code (anthropic.claude-code, by Anthropic) and Antigravity
-(Google.google-antigravity, by Google, including its Gemini models), are
+supports, Claude Code (anthropic.claude-code, by Anthropic), Antigravity
+(Google.google-antigravity, by Google, including its Gemini models) and Cline
+(saoudrizwan.claude-dev, Apache-2.0, https://github.com/cline/cline), are
 installed by the user from Open VSX and are used under their vendors' own
 terms, with the user's own accounts. code-sbx does not modify these
 extensions, does not bypass their sign-in, and does not proxy, pool or resell

@@ -140,20 +140,20 @@ pub fn safe_image(s: &str) -> String {
 
 /// The text of the badge.
 pub fn badge_text(image: &str) -> String {
-    format!("This message comes from a program inside code-sbx ({image}). It cannot read your files. Do not type passwords into it.")
+    format!("This message comes from a program inside code-sbx ({image}). Do not type passwords into it.")
 }
 
 /// The text of the banner (`time` is the local time of the latest box; `count` boxes of the last minute).
 pub fn banner_text(time: &str, image: &str, count: usize, mixed: bool) -> String {
     if count <= 1 {
-        format!("{time} \u{2014} a program inside code-sbx ({image}) opened a system message box. It cannot read your files. Do not type passwords into it.")
+        format!("{time} \u{2014} a program inside code-sbx ({image}) opened a system message box. Do not type passwords into it.")
     } else if mixed {
         format!(
-            "{time} \u{2014} {count} system message boxes from programs inside code-sbx in the last minute (latest: {image}). They cannot read your files. Do not type passwords into them."
+            "{time} \u{2014} {count} system message boxes from programs inside code-sbx in the last minute (latest: {image}). Do not type passwords into them."
         )
     } else {
         format!(
-            "{time} \u{2014} {count} system message boxes from {image} in the last minute (a program inside code-sbx). They cannot read your files. Do not type passwords into them."
+            "{time} \u{2014} {count} system message boxes from {image} in the last minute (a program inside code-sbx). Do not type passwords into them."
         )
     }
 }
@@ -698,12 +698,12 @@ mod tests {
     fn badge_and_banner_text() {
         assert_eq!(
             badge_text("powershell.exe"),
-            "This message comes from a program inside code-sbx (powershell.exe). It cannot read your files. Do not type passwords into it."
+            "This message comes from a program inside code-sbx (powershell.exe). Do not type passwords into it."
         );
         let one = banner_text("12:34:56", "powershell.exe", 1, false);
         assert_eq!(
             one,
-            "12:34:56 \u{2014} a program inside code-sbx (powershell.exe) opened a system message box. It cannot read your files. Do not type passwords into it."
+            "12:34:56 \u{2014} a program inside code-sbx (powershell.exe) opened a system message box. Do not type passwords into it."
         );
         let three = banner_text("12:34:56", "powershell.exe", 3, false);
         assert!(three.contains("3 system message boxes from powershell.exe in the last minute"), "{three}");
