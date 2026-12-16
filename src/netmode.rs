@@ -23,6 +23,8 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows_sys::core::GUID;
@@ -207,10 +209,127 @@ unsafe fn query() -> Result<Vec<Category>, String> {
     Ok(out)
 }
 
+// ------------------------------------------------------------------ Public network appearing during a Product session
+
+/// True only when the read worked and a connected network is exactly Public. Unknown, an empty list and a read
+/// error happen briefly while switching networks and are not a warning.
+pub fn public_appeared(found: &Result<Vec<Category>, String>) -> bool {
+    found.as_ref().is_ok_and(|v| v.contains(&Category::Public))
+}
+
+const PUBLIC_POLL: Duration = Duration::from_secs(15);
+const PUBLIC_BANNER_GAP: Duration = Duration::from_secs(600);
+
+const PUBLIC_LOG_TEXT: &str = "network: a Public network is now connected; this session keeps the product token (internetClient) chosen at launch; restart code-sbx to switch to the broker token";
+const PUBLIC_BANNER_TEXT: &str = "A Public network is now connected. code-sbx chose its network mode when it started (on a Private or company network), so programs inside can still reach this network directly. Restart code-sbx to use the safer Public mode.";
+
+/// Edge, re-arm and rate-limit logic of the warning (pure; the clock is passed in).
+pub struct PublicWarn {
+    armed: bool,
+    last: Option<Instant>,
+}
+
+impl PublicWarn {
+    pub fn new() -> Self {
+        Self { armed: true, last: None }
+    }
+
+    /// Feed one poll; true = warn now (log line and banner). Warns on a false->true edge, re-arms when Public is
+    /// gone, and shows at most one banner per 10 minutes.
+    pub fn on_poll(&mut self, public: bool, now: Instant) -> bool {
+        if !public {
+            self.armed = true;
+            return false;
+        }
+        if !self.armed {
+            return false;
+        }
+        self.armed = false;
+        if self.last.is_some_and(|t| now.duration_since(t) < PUBLIC_BANNER_GAP) {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+impl Default for PublicWarn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The polling thread; stopped (and joined) by `stop` or on drop.
+pub struct PublicWatch {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Poll the network categories every 15 s and warn once when a Public network appears (warning only; the token
+/// of the session does not change). `detect_categories` initialises COM on its own thread.
+pub fn start_public_watch(log: Arc<crate::netutil::NetLog>, notice: Option<crate::warn::NoticeFn>) -> PublicWatch {
+    let (tx, rx) = mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name("code-sbx-public-watch".into())
+        .spawn(move || {
+            // armed from the start: the product token means no Public network was connected at launch, so one
+            // found now appeared after the launch decision
+            let mut warn = PublicWarn::new();
+            while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(PUBLIC_POLL) {
+                if warn.on_poll(public_appeared(&detect_categories()), Instant::now()) {
+                    log.log(&format!("{} {PUBLIC_LOG_TEXT}", crate::netutil::local_stamp()));
+                    if let Some(n) = &notice {
+                        n(PUBLIC_BANNER_TEXT);
+                    }
+                }
+            }
+        })
+        .ok();
+    PublicWatch { stop: Some(tx), thread }
+}
+
+impl PublicWatch {
+    pub fn stop(&mut self) {
+        self.stop = None; // dropping the sender wakes the thread at once
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for PublicWatch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use Category::{Domain, Private, Public, Unknown};
+
+    #[test]
+    fn public_appeared_cases() {
+        assert!(!public_appeared(&Ok(vec![Private])));
+        assert!(public_appeared(&Ok(vec![Private, Public])));
+        assert!(!public_appeared(&Ok(vec![Unknown])));
+        assert!(!public_appeared(&Ok(vec![])));
+        assert!(!public_appeared(&Err("x".into())));
+    }
+
+    #[test]
+    fn public_warn_edge_rearm_and_rate_limit() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut w = PublicWarn::new();
+        assert!(!w.on_poll(false, t0));
+        assert!(w.on_poll(true, t0 + s(15)), "edge warns");
+        assert!(!w.on_poll(true, t0 + s(30)), "still public: no repeat");
+        assert!(!w.on_poll(false, t0 + s(45)));
+        assert!(!w.on_poll(true, t0 + s(60)), "re-armed, but within 10 minutes");
+        assert!(!w.on_poll(false, t0 + s(75)));
+        assert!(w.on_poll(true, t0 + s(15 + 600)), "10 minutes after the last banner");
+    }
 
     #[test]
     fn the_token_follows_the_category_table() {

@@ -895,6 +895,9 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     if let Some(n) = &session.net {
         security_log.log(&format!("{} network: {}", crate::netutil::local_stamp(), n.reason()));
     }
+    // a session on the product token keeps it if a Public network appears later: warn (no session end)
+    let mut public_watch = (session.net.is_some() && crate::netmode::current() == crate::netmode::NetMode::Product)
+        .then(|| crate::netmode::start_public_watch(security_log.clone(), warnings.notice_fn()));
     // M011 Step 2b (M4): limit warnings and hard-limit refusals -> security.log line + IDE banner (rate limited)
     security_log.log(&crate::job::format_limits_line(
         &crate::netutil::local_stamp(),
@@ -954,6 +957,10 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         s.stop();
     }
     drop(sweeper);
+    if let Some(p) = public_watch.as_mut() {
+        p.stop();
+    }
+    drop(public_watch);
     if let Some(w) = watcher.as_mut() {
         w.stop();
     }
