@@ -91,16 +91,18 @@ pub fn current_process_is_elevated() -> Result<bool, String> {
     Ok(elev.TokenIsElevated != 0)
 }
 
+/// Start of the refusal text of an elevated start; the start dialog finds its own text by it (`quiet::dialog_kind`).
+pub const RUNS_AS_ADMIN: &str = "code-sbx does not run as administrator.";
+
 /// Why an elevated (or unknown) start is refused; `None` = fine to start. Fails closed when the check fails.
 pub fn elevation_refusal(elevated: Result<bool, String>) -> Option<String> {
     match elevated {
         Ok(false) => None,
-        Ok(true) => Some(
-            "code-sbx does not run as administrator. Close it and start code-sbx.exe normally (not with \"Run as \
-             administrator\"). If User Account Control is turned off or you use the built-in Administrator account, \
-             every program runs as administrator; use a normal user account."
-                .to_string(),
-        ),
+        Ok(true) => Some(format!(
+            "{RUNS_AS_ADMIN} Close it and start code-sbx.exe normally (not with \"Run as administrator\"). If User \
+             Account Control is turned off or you use the built-in Administrator account, every program runs as \
+             administrator; use a normal user account."
+        )),
         Err(e) => Some(format!(
             "code-sbx could not check whether it runs as administrator, so it does not start ({e})."
         )),

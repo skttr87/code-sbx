@@ -152,6 +152,8 @@ pub enum DialogKind {
     ClosedWithProblems,
     /// another code-sbx holds the session lock
     AlreadyRunning,
+    /// started with "Run as administrator" (refused before anything changed)
+    RunsAsAdmin,
 }
 
 /// Which dialog a failure gets.
@@ -160,6 +162,8 @@ pub fn dialog_kind(class: FailureClass, error: &str) -> DialogKind {
         DialogKind::SafetyCheck
     } else if error.contains(crate::session::ALREADY_RUNNING) {
         DialogKind::AlreadyRunning
+    } else if error.contains(crate::token::RUNS_AS_ADMIN) {
+        DialogKind::RunsAsAdmin
     } else {
         DialogKind::CouldNotStart
     }
@@ -179,6 +183,10 @@ pub fn dialog_text(kind: DialogKind) -> (&'static str, &'static str) {
             "code-sbx closed, but it could not undo every change it made. Starting code-sbx again repairs this automatically. Use Details to see what it was.",
         ),
         DialogKind::AlreadyRunning => ("code-sbx", "code-sbx is already running in this session."),
+        DialogKind::RunsAsAdmin => (
+            "code-sbx",
+            "code-sbx does not run as administrator. Close this and start code-sbx.exe normally (not with \"Run as administrator\"). If User Account Control is turned off or you use the built-in Administrator account, use a normal user account.",
+        ),
     }
 }
 
@@ -190,7 +198,7 @@ pub fn dialog_buttons(kind: DialogKind) -> Vec<Button> {
     match kind {
         DialogKind::CouldNotStart | DialogKind::SafetyCheck => vec![try_again, details, close],
         DialogKind::ClosedWithProblems => vec![details, close],
-        DialogKind::AlreadyRunning => vec![close],
+        DialogKind::AlreadyRunning | DialogKind::RunsAsAdmin => vec![close],
     }
 }
 
@@ -678,7 +686,13 @@ mod tests {
         assert!(safety.starts_with("code-sbx did not open because a safety check did not pass."), "{safety}");
         assert!(safety.contains("Restarting Windows usually fixes this") && safety.contains("use Details to report it"));
         // no absolute claim, no technical text
-        for k in [DialogKind::CouldNotStart, DialogKind::SafetyCheck, DialogKind::ClosedWithProblems, DialogKind::AlreadyRunning] {
+        let admin = crate::token::elevation_refusal(Ok(true)).unwrap();
+        assert_eq!(dialog_kind(FailureClass::NonRetryable, &admin), DialogKind::RunsAsAdmin);
+        // a failed elevation check is not called an admin start
+        let unknown = crate::token::elevation_refusal(Err("x".into())).unwrap();
+        assert_eq!(dialog_kind(FailureClass::NonRetryable, &unknown), DialogKind::CouldNotStart);
+        assert!(dialog_text(DialogKind::RunsAsAdmin).1.starts_with(crate::token::RUNS_AS_ADMIN));
+        for k in [DialogKind::CouldNotStart, DialogKind::SafetyCheck, DialogKind::ClosedWithProblems, DialogKind::AlreadyRunning, DialogKind::RunsAsAdmin] {
             let (_, t) = dialog_text(k);
             for bad in ["not exposed", "secure", "guarantee", "0x", "error", "step"] {
                 assert!(!t.contains(bad), "{k:?}: {t}");
@@ -689,6 +703,7 @@ mod tests {
         assert_eq!(labels(DialogKind::SafetyCheck), ["Try again", "Details", "Close"]);
         assert_eq!(labels(DialogKind::ClosedWithProblems), ["Details", "Close"]);
         assert_eq!(labels(DialogKind::AlreadyRunning), ["Close"]);
+        assert_eq!(labels(DialogKind::RunsAsAdmin), ["Close"]);
         assert_eq!(main_spec(DialogKind::CouldNotStart).default_id, dialog::ID_TRY_AGAIN);
         assert_eq!(main_spec(DialogKind::SafetyCheck).cancel_id, dialog::ID_CLOSE);
     }
