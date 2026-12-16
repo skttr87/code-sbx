@@ -91,7 +91,19 @@ Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and lin
 - **Copy and paste.** Use Ctrl+C and Ctrl+V. The right-click Copy and Paste may not work, because programs inside cannot read your clipboard. In the terminal, right-click still pastes the text you copied.
 - **Python packages.** pip refuses to install outside a virtual environment. Make one in your project, activate it, then install (see the README). Without activating, this also works: `.venv\Scripts\python.exe -m pip install <package>`.
 - **Git.** Use HTTPS remotes (`https://...`). `ssh` does not start inside the sandbox, so `git@...` remotes do not work.
-- **Search.** `rg` (ripgrep) is on the terminal's PATH. code-sbx does not change how agents search on their own; Claude Code keeps its built-in ripgrep unless you set `USE_BUILTIN_RIPGREP=0`.
+- **Search.** `rg` (ripgrep) is on the terminal's PATH, and Claude Code uses it for its own searches too (code-sbx sets `USE_BUILTIN_RIPGREP=0`). To make Claude Code use its built-in ripgrep instead:
+  1. Close code-sbx.
+  2. Open `<code-sbx folder>\data\sandbox-home\.claude\settings.json` in a text editor. If the file doesn't exist, create it.
+  3. Add `"USE_BUILTIN_RIPGREP": "1"` inside the `env` block. If the file is new, its whole content is:
+     ```json
+     {
+       "env": {
+         "USE_BUILTIN_RIPGREP": "1"
+       }
+     }
+     ```
+     If the file already has an `env` block, add the line inside it. Keep a comma between entries.
+  4. Start code-sbx again.
 - **node and npm.** Not shipped yet, and not on the terminal's PATH.
 - **Quieter output.** The sandbox turns off progress bars, update notices and banners of pip, npm, cargo and dotnet, so agents read less noise.
 - **Antigravity's `sbx-shell` tool.** Long command output is shortened for the agent: the start and the end are kept, and the full text is saved to a file whose path is named in the output (see [Folders and logs](#folders-and-logs)). The agent can ask for the whole output with `full_output=true`.
