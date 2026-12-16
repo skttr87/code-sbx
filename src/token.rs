@@ -18,7 +18,7 @@ use windows_sys::Win32::Security::{
     GetAce, GetAclInformation, GetSecurityDescriptorDacl, GetSidSubAuthority,
     GetSidSubAuthorityCount, GetTokenInformation, PSID, SID_AND_ATTRIBUTES, SetTokenInformation,
     TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
-    TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl, TokenGroups,
+    TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl, TokenElevation, TokenGroups,
     TokenIntegrityLevel, TokenIsAppContainer, TokenUser, TOKEN_USER,
 };
 use windows_sys::Win32::System::SystemServices::{SE_GROUP_ENABLED, SE_GROUP_LOGON_ID};
@@ -69,6 +69,42 @@ pub fn open_own_token(access: u32) -> Result<OwnedHandle, String> {
         return Err(format!("OpenProcessToken failed: {}", last_win32_error()));
     }
     OwnedHandle::from_raw(raw).ok_or_else(|| "OpenProcessToken returned null".to_string())
+}
+
+/// True when this process runs elevated (`TokenElevation.TokenIsElevated`, e.g. "Run as administrator").
+pub fn current_process_is_elevated() -> Result<bool, String> {
+    let token = open_own_token(TOKEN_QUERY)?;
+    let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw(),
+            TokenElevation,
+            (&raw mut elev).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &raw mut len,
+        )
+    };
+    if ok == 0 {
+        return Err(format!("GetTokenInformation(TokenElevation) failed: {}", last_win32_error()));
+    }
+    Ok(elev.TokenIsElevated != 0)
+}
+
+/// Why an elevated (or unknown) start is refused; `None` = fine to start. Fails closed when the check fails.
+pub fn elevation_refusal(elevated: Result<bool, String>) -> Option<String> {
+    match elevated {
+        Ok(false) => None,
+        Ok(true) => Some(
+            "code-sbx does not run as administrator. Close it and start code-sbx.exe normally (not with \"Run as \
+             administrator\"). If User Account Control is turned off or you use the built-in Administrator account, \
+             every program runs as administrator; use a normal user account."
+                .to_string(),
+        ),
+        Err(e) => Some(format!(
+            "code-sbx could not check whether it runs as administrator, so it does not start ({e})."
+        )),
+    }
 }
 
 /// `(sid string, attributes)` for every entry of `TokenGroups`.
@@ -310,6 +346,18 @@ fn apply_test_tweak(mut tok: OwnedHandle, ac_sid: &OwnedSid) -> Result<OwnedHand
 mod tests {
     use super::*;
     use crate::appcontainer::{ensure_appcontainer_profile, derive_appcontainer_sid};
+
+    #[test]
+    fn elevation_refusal_fails_closed() {
+        assert_eq!(elevation_refusal(Ok(false)), None);
+        assert!(elevation_refusal(Ok(true)).unwrap().contains("does not run as administrator"));
+        assert!(elevation_refusal(Err("boom".into())).unwrap().contains("boom"));
+    }
+
+    #[test]
+    fn elevation_can_be_read() {
+        assert!(current_process_is_elevated().is_ok());
+    }
 
     fn sid() -> OwnedSid {
         ensure_appcontainer_profile().expect("profile").0

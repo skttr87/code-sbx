@@ -752,6 +752,10 @@ impl Session {
         early: impl FnOnce(&SpawnCtx, &Arc<Progress>) -> T,
         abort: impl FnOnce(T) -> Vec<UndoOutcome>,
     ) -> Result<(Self, T), String> {
+        // refuse an elevated start before anything is read or changed
+        if let Some(msg) = crate::token::elevation_refusal(crate::token::current_process_is_elevated()) {
+            return Err(msg);
+        }
         let t_build = Instant::now();
         let dist = opts.dist_root.as_path();
         let data_dir = dist.join("data");
