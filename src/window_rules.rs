@@ -85,6 +85,16 @@ pub fn download_log_host(url: &str) -> String {
     log_host(l)
 }
 
+/// Scheme for the "external protocol cancelled" log line: the text before the first ':' (ASCII graphic, at
+/// most 32 chars), `?` when there is none; never the rest of the URI.
+pub fn external_scheme_log(uri: &str) -> String {
+    let Some((s, _)) = uri.trim_start().split_once(':') else {
+        return "?".into();
+    };
+    let s: String = s.chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
+    if s.is_empty() { "?".into() } else { s }
+}
+
 // ------------------------------------------------------------------ navigation
 
 /// Top-level navigations the window allows: the IDE bridge origin and our own webview hosts. Everything
@@ -430,6 +440,15 @@ pub fn prepare_cdn_files(reh_root: &Path, data_dir: &Path) -> Result<CdnFiles, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_scheme_is_clipped_to_the_scheme_only() {
+        assert_eq!(external_scheme_log("search-ms:query=x&crumb=location:C:\\"), "search-ms");
+        assert_eq!(external_scheme_log("ms-settings:privacy"), "ms-settings");
+        assert_eq!(external_scheme_log("no colon here"), "?");
+        assert_eq!(external_scheme_log(":x"), "?");
+        assert_eq!(external_scheme_log(&format!("{}:x", "a".repeat(100))).len(), 32);
+    }
 
     const U: &str = "abcdef0123456789abcdef0123456789";
     const PREFIX: &str = "/insider/ef65ac1ba57f57f2a3961bfe94aa20481caca4c6/out/vs/workbench/contrib/webview/browser/pre/";

@@ -728,6 +728,8 @@ const IID_WEBVIEW_22: GUID = guid(0xdb75dfc7_a857_4632_a398_6969dde26c0a);
 const IID_PROPERTY_STORE: GUID = guid(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
 const IID_WEBVIEW_4: GUID = guid(0x20d02d59_6df2_42dc_bd06_f98a694b1302);
 const IID_WEBVIEW_10: GUID = guid(0xb1690564_6f5a_4983_8e48_31d1143fecdb);
+const IID_WEBVIEW_18: GUID = guid(0x7a626017_28be_49b2_b865_3ba2b3522d90);
+const IID_LAUNCHING_EXTERNAL_URI: GUID = guid(0x74f712e0_8165_43a9_a13f_0cce597e75df);
 const IID_DOWNLOAD_STARTING: GUID = guid(0xefedc989_c396_41ca_83f7_07f845a55724);
 const IID_BASIC_AUTH: GUID = guid(0x58b4d6c2_18d4_497e_b39b_9a96533fa278);
 const IID_SOURCE_CHANGED: GUID = guid(0x3c067f9f_5388_4772_8b48_79f7ef1ab37c);
@@ -1055,7 +1057,39 @@ unsafe fn add_download_and_auth_guards(webview: Ptr) -> Result<(), (&'static str
         }
     }
     wlog("DOWNLOAD-BLOCK handler registered; proxy credential handler registered");
+    unsafe {
+        // WebView2.h (SDK 1.0.4314.35): in the C struct ICoreWebView2_18Vtbl, counted from QueryInterface = 0,
+        // add_LaunchingExternalUriScheme (line 21306) is slot 117 of 119 (remove is 118). The same count gives
+        // the slots used above (ICoreWebView2_4 add_DownloadStarting 75, ICoreWebView2_10 add_BasicAuth.. 97).
+        let Some(w18) = query(webview, &IID_WEBVIEW_18) else {
+            return Err(("LaunchingExternalUriScheme (ICoreWebView2_18 missing)", E_NOINTERFACE));
+        };
+        let h = handler(IID_LAUNCHING_EXTERNAL_URI, on_launching_external_uri);
+        let mut token = 0i64;
+        let hr = slot::<Add>(w18, 117)(w18, h, &mut token);
+        h_release(h);
+        (vt::<Unknown>(w18).release)(w18);
+        if hr < 0 {
+            return Err(("add_LaunchingExternalUriScheme", hr));
+        }
+    }
+    wlog("EXTERNAL-PROTOCOL-BLOCK handler registered (every external scheme launch is cancelled) APPLIED");
     Ok(())
+}
+
+/// Every external protocol launch (`search-ms:`, `ms-settings:`, ...; from the page or any frame) is cancelled so
+/// WebView2's default prompt never shows. ICoreWebView2LaunchingExternalUriSchemeEventArgsVtbl (WebView2.h line
+/// 54564): get_Uri = slot 3, get_InitiatingOrigin = 4, put_Cancel = 7 (QueryInterface = 0). The log keeps the
+/// scheme and the origin host only, never the URI.
+unsafe fn on_launching_external_uri(_sender: usize, args: Ptr) {
+    type PutBool = unsafe extern "system" fn(Ptr, i32) -> HRESULT;
+    type GetStr = unsafe extern "system" fn(Ptr, *mut PWSTR) -> HRESULT;
+    unsafe {
+        let cancel = slot::<PutBool>(args, 7)(args, 1);
+        let scheme = crate::window_rules::external_scheme_log(&take_string(args, slot::<GetStr>(args, 3)));
+        let origin = crate::window_rules::log_host(&take_string(args, slot::<GetStr>(args, 4)));
+        wlog(&format!("external protocol cancelled scheme={scheme} origin={origin} (put_Cancel hr=0x{:08X})", cancel as u32));
+    }
 }
 
 /// F2: every download (a link with `download`, a blob: or data: URL, an attachment response; from the page or any
