@@ -1,7 +1,8 @@
 //! Host file access under the sandbox home (M009 Step 6b review). The sandbox can write there, so
 //! everything the host reads or writes below it is treated as hostile: no path component may be a
 //! reparse point (junction, symlink), a read has a size cap and refuses hard-linked files, a write
-//! goes to a freshly created temp file (`create_new`) that replaces the target by rename, and an
+//! goes to a freshly created, randomly named temp file (`create_new`) that replaces the target by
+//! rename (a folder in the target's place is moved aside first), and an
 //! opened handle must resolve to a path under the base folder. Seeding runs before the sandbox
 //! starts a process, so the check-then-open window is not reachable by sandbox code in the
 //! launch flow; the handle check catches what slipped in anyway.
@@ -11,6 +12,7 @@ use std::io::{Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -235,26 +237,117 @@ fn delete_by_handle(f: &File) -> Result<(), String> {
     if ok == 0 { Err(crate::last_win32_error()) } else { Ok(()) }
 }
 
-/// Write `text` to `file` below `base`: temp file next to it (stale one removed, `create_new`),
-/// handle check, rename over the target by handle into the checked folder handle (L5).
+/// Folders that were moved out of the way of code-sbx's own files (see `write_atomic`).
+static MOVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The notes about folders moved aside since the last call (file names only, no paths).
+pub fn take_moved_notes() -> Vec<String> {
+    std::mem::take(&mut *MOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// `<name>.code-sbx.tmp` (legacy) or `<name>.<16 lowercase hex>.code-sbx.tmp`.
+fn is_temp_name(entry: &str, name: &str) -> bool {
+    let Some(rest) = entry.strip_prefix(name).and_then(|r| r.strip_suffix(".code-sbx.tmp")) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.strip_prefix('.').is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Best effort: delete leftover temp files of `name` in `dir`. Only regular files; folders and
+/// links are left alone. Opened without following links, checked under `base`, deleted by handle.
+fn clean_leftovers(base: &Path, dir: &Path, name: &str) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if !is_temp_name(&e.file_name().to_string_lossy(), name) {
+            continue;
+        }
+        let p = e.path();
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        let Ok(f) = opts().read(true).access_mode(DELETE | SYNCHRONIZE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&p) else {
+            continue;
+        };
+        if handle_under(&f, base).is_ok() {
+            let _ = delete_by_handle(&f);
+        }
+    }
+}
+
+/// `YYYYMMDD-HHMMSS` in local time.
+fn compact_stamp() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// If `file` is a real folder (not a link), rename it by handle to `<name>.blocked-<stamp>` in `dir_h`
+/// and record a note. Its contents stay untouched.
+fn move_blocking_folder(base: &Path, dir: &Path, dir_h: &File, file: &Path, name: &std::ffi::OsStr) -> Result<(), String> {
+    let Ok(m) = fs::symlink_metadata(file) else { return Ok(()) };
+    if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(());
+    }
+    let h = opts()
+        .access_mode(DELETE | SYNCHRONIZE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(file)
+        .map_err(|e| format!("open {} ({e})", file.display()))?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(h.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(format!("GetFileInformationByHandle: {}", crate::last_win32_error()));
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(format!("{} is a link (reparse point)", file.display()));
+    }
+    handle_under(&h, base)?;
+    let stamp = compact_stamp();
+    let mut new_name = format!("{}.blocked-{stamp}", name.to_string_lossy());
+    if fs::symlink_metadata(dir.join(&new_name)).is_ok() {
+        new_name = format!("{new_name}-{}", crate::ide_server::random_hex(2)?);
+    }
+    rename_by_handle(&h, dir_h, std::ffi::OsStr::new(&new_name))
+        .map_err(|e| format!("cannot move the folder in the place of {} aside ({e})", name.to_string_lossy()))?;
+    MOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!(
+        "sandbox home: a folder was in the place of code-sbx's own file {}; moved aside to {new_name}",
+        name.to_string_lossy()
+    ));
+    Ok(())
+}
+
+/// Write `text` to `file` below `base`. Leftover temp files of earlier runs (regular files only) are
+/// removed best effort; a real folder in the place of the target is moved aside to
+/// `<name>.blocked-<stamp>`. The text goes to a fresh `<name>.<16 hex>.code-sbx.tmp` (`create_new`,
+/// up to 3 tries), handle check, then rename over the target by handle into the checked folder
+/// handle (L5). Folders and links at temp names are never touched.
 pub fn write_atomic(base: &Path, file: &Path, text: &str) -> Result<(), String> {
     let dir = file.parent().ok_or_else(|| format!("{} has no parent folder", file.display()))?;
     ensure_dir(base, dir)?;
     check_no_links(base, file)?;
     let name = file.file_name().ok_or_else(|| format!("{} has no file name", file.display()))?;
-    let tmp: PathBuf = dir.join(format!("{}.code-sbx.tmp", name.to_string_lossy()));
-    if fs::symlink_metadata(&tmp).is_ok() {
-        fs::remove_file(&tmp).map_err(|e| format!("cannot remove the stale {} ({e})", tmp.display()))?;
-    }
     let dir_h = open_dir_checked(base, dir)?;
+    clean_leftovers(base, dir, &name.to_string_lossy());
+    move_blocking_folder(base, dir, &dir_h, file, name)?;
     let mut created = None;
+    let mut tmp: PathBuf = PathBuf::new();
     let result = (|| {
-        let mut f = opts()
-            .write(true)
-            .access_mode(FILE_GENERIC_WRITE | DELETE)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| format!("create {} ({e})", tmp.display()))?;
+        let mut f = None;
+        for _ in 0..3 {
+            tmp = dir.join(format!("{}.{}.code-sbx.tmp", name.to_string_lossy(), crate::ide_server::random_hex(8)?));
+            match opts().write(true).access_mode(FILE_GENERIC_WRITE | DELETE).create_new(true).open(&tmp) {
+                Ok(h) => {
+                    f = Some(h);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("create {} ({e})", tmp.display())),
+            }
+        }
+        let mut f = f.ok_or_else(|| format!("create {}: no free temp name", dir.display()))?;
         created = f.try_clone().ok();
         handle_under(&f, base)?;
         f.write_all(text.as_bytes()).map_err(|e| format!("write {} ({e})", tmp.display()))?;
@@ -375,6 +468,62 @@ mod tests {
         fs::hard_link(&r, base.join("r2.md")).unwrap();
         assert!(remove_if_owned(&base, &r, |_| true).unwrap_err().contains("hard link"));
         assert!(r.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_at_the_legacy_temp_name_does_not_block_the_write() {
+        let root = scratch("legacytmp");
+        let base = root.join("home");
+        let planted = base.join("lt.txt.code-sbx.tmp");
+        fs::create_dir_all(&planted).unwrap();
+        fs::write(planted.join("in.txt"), "keep").unwrap();
+        write_atomic(&base, &base.join("lt.txt"), "new text").unwrap();
+        assert_eq!(fs::read_to_string(base.join("lt.txt")).unwrap(), "new text");
+        assert_eq!(fs::read_to_string(planted.join("in.txt")).unwrap(), "keep");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_at_the_target_name_is_moved_aside() {
+        let root = scratch("blocked");
+        let base = root.join("home");
+        let target = base.join("blk-target.cfg");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("in.txt"), "keep").unwrap();
+        write_atomic(&base, &target, "the text").unwrap();
+        assert!(target.is_file());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the text");
+        let moved: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("blk-target.cfg.blocked-"))
+            .collect();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(fs::read_to_string(moved[0].path().join("in.txt")).unwrap(), "keep");
+        let notes: Vec<_> = take_moved_notes().into_iter().filter(|n| n.contains("blk-target.cfg")).collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("moved aside to blk-target.cfg.blocked-"));
+        assert!(!notes[0].contains(&*base.to_string_lossy()) && !notes[0].contains('\\'));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn leftover_temp_files_are_removed_but_folders_are_left_alone() {
+        let root = scratch("leftover");
+        let base = root.join("home");
+        fs::create_dir_all(&base).unwrap();
+        let (a, b) = (base.join("lo.txt.code-sbx.tmp"), base.join("lo.txt.0123456789abcdef.code-sbx.tmp"));
+        let d = base.join("lo.txt.fedcba9876543210.code-sbx.tmp");
+        fs::write(&a, "x").unwrap();
+        fs::write(&b, "x").unwrap();
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("in.txt"), "keep").unwrap();
+        write_atomic(&base, &base.join("lo.txt"), "t").unwrap();
+        assert!(!a.exists() && !b.exists());
+        assert_eq!(fs::read_to_string(d.join("in.txt")).unwrap(), "keep");
+        assert!(is_temp_name("n.code-sbx.tmp", "n") && is_temp_name("n.0123456789abcdef.code-sbx.tmp", "n"));
+        assert!(!is_temp_name("n.0123456789ABCDEF.code-sbx.tmp", "n") && !is_temp_name("n.123.code-sbx.tmp", "n"));
         let _ = fs::remove_dir_all(&root);
     }
 

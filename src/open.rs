@@ -891,6 +891,9 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         security_log.log(&format!("{} {n}", crate::netutil::local_stamp()));
     }
     security_log.log(&format!("{} {}", crate::netutil::local_stamp(), crate::appcontainer::token_mode_line()));
+    for note in crate::safefs::take_moved_notes() {
+        security_log.log(&format!("{} {}", crate::netutil::local_stamp(), note));
+    }
     // M012 Step 1A: why this token (the network category); one line per session, no traffic
     if let Some(n) = &session.net {
         security_log.log(&format!("{} network: {}", crate::netutil::local_stamp(), n.reason()));
