@@ -222,6 +222,11 @@ pub fn build_sandbox_env_map(
     // stdin/stdout/stderr = NUL. In the sandbox cmd.exe then ends with 0xC0000005 whatever the command did
     // (Claude shows "Exit code 5"). The extension's own opt-out switch makes it start PowerShell directly instead.
     insert_ci(&mut map, "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER", "1");
+    // Claude Code searches with the shared, hash-pinned `tools\bin\rg.exe` instead of its bundled copy
+    // (the user can switch back with `"USE_BUILTIN_RIPGREP": "1"` in Claude's settings `env`)
+    if dist_root.join("tools").join("bin").join("rg.exe").is_file() {
+        insert_ci(&mut map, "USE_BUILTIN_RIPGREP", "0");
+    }
     insert_ci(&mut map, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
     // Less output noise for agents (progress bars, update notices, banners); also affects the user's terminal
     for (k, v) in QUIET_ENV {
@@ -355,6 +360,13 @@ mod tests {
         assert_eq!(get("CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(), Some("1"));
         assert_eq!(get("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER").as_deref(), Some("1"));
         assert_eq!(get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref(), Some("1"));
+        // no shared rg.exe yet: Claude Code keeps its own; with it: the shared one
+        assert!(get("USE_BUILTIN_RIPGREP").is_none());
+        let bin = dist.join("tools").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("rg.exe"), b"x").unwrap();
+        let with_rg = build_sandbox_env_map(&dist, &cfg, &host);
+        assert_eq!(with_rg.get("USE_BUILTIN_RIPGREP").map(|(_, v)| v.as_str()), Some("0"));
         for (k, v) in [
             ("PIP_PROGRESS_BAR", "off"),
             ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
