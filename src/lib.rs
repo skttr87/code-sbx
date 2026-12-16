@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod cleanup;
 pub mod clipboard;
 pub mod cmdshim;
+pub mod npmshim;
 pub mod config;
 pub mod desktop;
 pub mod dialog;
@@ -253,7 +254,7 @@ pub const IN_SANDBOX_SUBCOMMANDS: [&str; 6] = [
 ];
 
 /// Whether `exe` is a staged copy: its file name is not `code-sbx.exe`, it sits in a `tools`, `tools\link` or
-/// `tools\cmdshim` folder, and the folder above `tools` is a dist that also holds the root `code-sbx.exe`. So a user who
+/// `tools\cmdshim` or `tools\npm-bin` folder, and the folder above `tools` is a dist that also holds the root `code-sbx.exe`. So a user who
 /// unpacks `code-sbx.exe` into `C:\tools\` (same name, no root exe next to `tools`) is never refused.
 pub fn is_staged_copy(exe: &std::path::Path) -> bool {
     let name = |p: Option<&std::path::Path>| {
@@ -265,7 +266,7 @@ pub fn is_staged_copy(exe: &std::path::Path) -> bool {
     let parent = exe.parent();
     let tools = match name(parent).as_str() {
         "tools" => parent,
-        "link" | "cmdshim" => parent.and_then(|p| p.parent()).filter(|t| name(Some(t)) == "tools"),
+        "link" | "cmdshim" | "npm-bin" => parent.and_then(|p| p.parent()).filter(|t| name(Some(t)) == "tools"),
         _ => None,
     };
     tools.and_then(|t| t.parent()).is_some_and(|dist| dist.join(ROOT_EXE_NAME).is_file())
@@ -403,7 +404,8 @@ mod tests {
         // another name in a tools folder WITHOUT a root code-sbx.exe above it is not a staged copy either
         assert!(!is_staged_copy(&lone.join("tools").join("code-sbx-probe.exe")));
         let shim_p = dist.join("tools").join("cmdshim").join("cmd.exe");
-        for exe in [probe, link, shim_p.as_path()] {
+        let npm_p = dist.join("tools").join("npm-bin").join("npm.exe");
+        for exe in [probe, link, shim_p.as_path(), npm_p.as_path()] {
             assert!(is_staged_copy(exe), "{exe:?}");
             for arg in ["__probe", "__probe-ole", "__relay", "__mcp-shell"] {
                 assert_eq!(staged_copy_refusal(exe, Some(arg)), None, "{exe:?} {arg}");

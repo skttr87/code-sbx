@@ -144,20 +144,26 @@ pub fn sandbox_path_entries(dist_root: &Path, system_root: &str, cmd_shim: bool)
     let py = dist_root.join("tools").join("python");
     let s = |p: PathBuf| p.to_string_lossy().to_string();
     let shim = cmd_shim.then(|| s(crate::cmdshim::cmdshim_dir(dist_root)));
+    // M022 1b: our node, then the npm/npx launchers (each only when setup has put its files there)
+    let node = dist_root.join("tools").join("node");
+    let node = node.join("node.exe").is_file().then(|| s(node));
+    let npm_bin = crate::npmshim::npm_installed(dist_root).then(|| s(crate::npmshim::npm_bin_dir(dist_root)));
     let rest = [
         // H22: the bare-name rundll32 shim must come before System32
-        s(crate::link::link_tools_dir(dist_root)),
-        s(git.join("ucrt64").join("bin")),
-        s(git.join("cmd")),
-        s(py.clone()),
-        s(py.join("Scripts")),
-        format!(r"{system_root}\System32"),
-        system_root.to_string(),
-        format!(r"{system_root}\System32\WindowsPowerShell\v1.0"),
+        Some(s(crate::link::link_tools_dir(dist_root))),
+        Some(s(git.join("ucrt64").join("bin"))),
+        Some(s(git.join("cmd"))),
+        Some(s(py.clone())),
+        Some(s(py.join("Scripts"))),
+        node,
+        npm_bin,
+        Some(format!(r"{system_root}\System32")),
+        Some(system_root.to_string()),
+        Some(format!(r"{system_root}\System32\WindowsPowerShell\v1.0")),
         // ripgrep (`rg.exe`, the only file setup puts there); last so it never shadows anything above
-        s(dist_root.join("tools").join("bin")),
+        Some(s(dist_root.join("tools").join("bin"))),
     ];
-    shim.into_iter().chain(rest).collect()
+    shim.into_iter().chain(rest.into_iter().flatten()).collect()
 }
 
 /// Build the sandbox environment from scratch. Only the system variables in `SANDBOX_HOST_VARS`
@@ -270,6 +276,15 @@ pub fn git_ceiling_for(workspace: &Path) -> Option<String> {
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
     let t = if s.len() > 3 { s.trim_end_matches('/') } else { s.as_str() };
     (!t.is_empty()).then(|| format!(";{t}"))
+}
+
+/// The value of `name` (case-insensitive) in an environment block.
+pub fn env_value(block: &[u16], name: &str) -> Option<String> {
+    block.split(|c| *c == 0).filter(|e| !e.is_empty()).find_map(|e| {
+        let s = String::from_utf16_lossy(e);
+        let i = s.get(1..)?.find('=')? + 1;
+        s[..i].eq_ignore_ascii_case(name).then(|| s[i + 1..].to_string())
+    })
 }
 
 /// `block` with `extra` variables added (an existing name is replaced, case-insensitive).
@@ -419,6 +434,39 @@ mod tests {
         let block = encode_utf16_env_block(&map);
         assert!(block.ends_with(&[0, 0]));
         let _ = fs::remove_dir_all(&dist);
+    }
+
+    #[test]
+    fn node_and_npm_bin_join_the_path_only_when_their_files_exist() {
+        let dist = temp_dir("sbx-npm-path");
+        let tools = dist.join("tools");
+        let names = |d: &Path| sandbox_path_entries(d, r"C:\WINDOWS", true);
+        let pos = |v: &[String], p: &Path| v.iter().position(|e| e == &p.to_string_lossy());
+        let before = names(&dist);
+        assert!(pos(&before, &tools.join("node")).is_none() && pos(&before, &tools.join("npm-bin")).is_none());
+        fs::create_dir_all(tools.join("node")).unwrap();
+        fs::write(tools.join("node").join("node.exe"), b"x").unwrap();
+        let with_node = names(&dist);
+        assert!(pos(&with_node, &tools.join("node")).is_some() && pos(&with_node, &tools.join("npm-bin")).is_none());
+        fs::create_dir_all(tools.join("npm").join("bin")).unwrap();
+        fs::write(tools.join("npm").join("bin").join("npm-cli.js"), b"//").unwrap();
+        let v = names(&dist);
+        let (n, b) = (pos(&v, &tools.join("node")).unwrap(), pos(&v, &tools.join("npm-bin")).unwrap());
+        let scripts = pos(&v, &tools.join("python").join("Scripts")).unwrap();
+        let sys32 = v.iter().position(|e| e == r"C:\WINDOWS\System32").unwrap();
+        assert!(scripts < n && n + 1 == b && b < sys32, "{v:?}");
+        let _ = fs::remove_dir_all(&dist);
+    }
+
+    #[test]
+    fn env_value_reads_a_block_case_insensitively() {
+        let block = encode_utf16_env_block(&BTreeMap::from([
+            ("PATH".to_string(), ("Path".to_string(), r"C:\a;C:\b".to_string())),
+            ("=C:".to_string(), ("=C:".to_string(), r"C:\x".to_string())),
+        ]));
+        assert_eq!(env_value(&block, "PATH").as_deref(), Some(r"C:\a;C:\b"));
+        assert_eq!(env_value(&block, "=C:").as_deref(), Some(r"C:\x"));
+        assert_eq!(env_value(&block, "NOPE"), None);
     }
 
     #[test]

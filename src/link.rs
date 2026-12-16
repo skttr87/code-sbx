@@ -372,6 +372,10 @@ pub fn dispatch_by_exe_name() -> Option<i32> {
         // M010 Step 8 `cmd` shim: works on the raw UTF-16 command line (no argv parsing, which could panic)
         return Some(crate::cmdshim::run_cmd_shim());
     }
+    if let Some(tool) = crate::npmshim::Tool::from_stem(&stem) {
+        // M022 1b `npm`/`npx` launchers (tools\npm-bin): raw command line, no argv parsing
+        return Some(crate::npmshim::run_npm_launcher(tool));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match stem.as_str() {
         "rundll32" => Some(run_rundll32_shim(&args)),

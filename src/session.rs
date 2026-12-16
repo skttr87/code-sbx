@@ -824,6 +824,10 @@ impl Session {
         crate::link::stage_link_tools(dist, &probe_exe)?;
         // M010 Step 8: the `cmd` shim (tools\cmdshim\cmd.exe, same exe); on PATH/COMSPEC only with [compat] cmd_shim
         crate::cmdshim::stage_cmd_shim(dist, &probe_exe)?;
+        // M022 1b: the `npm`/`npx` launchers (tools\npm-bin, same exe); only once setup has installed npm
+        if crate::npmshim::npm_installed(dist) {
+            crate::npmshim::stage_npm_launchers(dist, &probe_exe)?;
+        }
         // M011 6b: the bundled Python's product-owned sitecustomize.py (an existing install gets the current file)
         crate::setup::stage_sitecustomize(&dist.join("tools").join("python"))?;
         // the node preload for sandboxes where NUL is closed to AppContainers (tools\ is RX for the sandbox)
@@ -834,6 +838,8 @@ impl Session {
         // 3. workspace drive letter + label
         let mut drive = DriveGuard::map(&workspace, &data_dir, &cfg.drive_letter)?;
         let drive_root = drive.root();
+        // M022 1b: npm cache/prefix on the workspace drive, npmrc in the sandbox home, the global bin folder on PATH
+        env_block = crate::npmshim::with_npm_env(&env_block, dist, &drive_root);
         let root_msg = drive_root.clone();
         undo.push("drive letter and label", move || match drive.teardown() {
             None => Ok(format!("{root_msg} unmapped, label removed")),

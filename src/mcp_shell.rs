@@ -1725,6 +1725,74 @@ mod host_tests {
         }
     }
 
+    /// M022 1b: sbx-shell (a plain session process, no IDE server NODE_OPTIONS) gets node, npm and npx on PATH and the
+    /// npm cache/prefix variables: `npm --version`, `npx --version`, `npm config get cache` and a global prefix.
+    #[test]
+    #[ignore = "host: sbx-shell runs npm"]
+    fn host_sbx_shell_gets_the_npm_environment() {
+        use crate::download::{NODE_ASSET, NODE_LICENSE_ASSET, NPM_ASSET};
+        let _h = host_test_lock();
+        let _p = crate::profile_test_lock();
+        let cache = root().join(".tmp").join("m005-cache");
+        let (node, lic) = (cache.join(NODE_ASSET.filename), cache.join(NODE_LICENSE_ASSET.filename));
+        let npm_tgz = root().join(".tmp").join("m022-cache").join(NPM_ASSET.filename);
+        assert!(node.is_file() && lic.is_file() && npm_tgz.is_file(), "offline cache incomplete");
+        let top = project_tmp("m022-sbx-shell");
+        let _ = std::fs::remove_dir_all(&top);
+        let _tmp = TmpGuard(top.clone());
+        let dist = top.join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        crate::setup::install_node(&dist, &node, &lic).expect("install node");
+        crate::setup::install_npm(&dist, &npm_tgz).expect("install npm");
+        let st = Station::open_session().unwrap();
+        let before = st.snapshot().unwrap();
+        let mut opts = SessionOptions::new(&dist);
+        opts.accept_host_changes = true;
+        opts.probe_exe = Some(bin_exe());
+        let mut session = Session::start(&opts).expect("session start");
+        let letter = session.drive_root.chars().next().unwrap();
+        let drive_root = session.drive_root.clone();
+        let exe = dist.join("tools").join(PROBE_EXE_NAME);
+        let cmdline = crate::join_win32_args(&[&exe.to_string_lossy(), MCP_SHELL_ARG, "--drive", &format!("{letter}:")]);
+        let mut proc = session.spawn_stdio(&exe, &cmdline, Path::new(&drive_root)).expect("start the server");
+        let (tx, rx) = mpsc::channel();
+        let out = proc.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+        let err = proc.stderr.take().unwrap();
+        std::thread::spawn(move || for _ in std::io::BufReader::new(err).lines().map_while(Result::ok) {});
+        let mut chat = Chat { stdin: proc.stdin.take(), rx, next_id: 0 };
+        chat.request("initialize", r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"host-test","version":"1"}}"#, 60);
+        chat.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        let mut results = Vec::new();
+        for (cmd, want) in [
+            ("npm --version", "12.2.3".to_string()),
+            ("npx --version", "12.2.3".to_string()),
+            ("node -e \"console.log(1+1)\"", "2".to_string()),
+            ("npm config get cache", format!("{letter}:\\.npm\\cache")),
+            ("npm config get prefix", format!("{letter}:\\.npm\\global")),
+            ("$env:NODE_OPTIONS + '|'", "|".to_string()),
+        ] {
+            let js = format_json_string(cmd);
+            let (t, e, _) = chat.tool("run", &format!("{{\"command\":{js}}}"), 180);
+            results.push((cmd, e, t.contains(&want), t));
+        }
+        chat.stdin = None;
+        drop(proc.stdin.take());
+        unsafe { WaitForSingleObject(proc.process.as_raw(), 15_000) };
+        let outcomes = session.teardown();
+        assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+        drop(session);
+        compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+        for (cmd, e, ok, t) in &results {
+            assert!(!e && *ok, "sbx-shell `{cmd}`: {t}");
+        }
+    }
     #[test]
     #[ignore = "host: sbx-shell in a real session"]
     fn host_sbx_shell_runs_inside_the_sandbox_and_tears_down_byte_identical() {

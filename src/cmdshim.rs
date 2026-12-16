@@ -141,30 +141,44 @@ unsafe extern "system" fn ignore_ctrl_c(kind: u32) -> windows_sys::Win32::Founda
 /// same 32 bits to ExitProcess).
 pub fn run_cmd_shim() -> i32 {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
-    use windows_sys::Win32::System::Console::{
-        GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
-    };
-    use windows_sys::Win32::System::Environment::GetCommandLineW;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess, GetStartupInfoW, INFINITE, PROCESS_INFORMATION,
-        STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
-    };
 
     let real = system_cmd();
     let real_w: Vec<u16> = real.as_os_str().encode_wide().collect();
-    let raw: &[u16] = unsafe {
+    let raw = raw_command_line();
+    let cl = real_command_line(&real_w, cmd_tail(&raw));
+    let mut cl = cl;
+    cl.push(0);
+    let mut app = real_w;
+    app.push(0);
+    run_passthrough("cmd", &real.display().to_string(), &app, cl)
+}
+
+/// The command line of this process (UTF-16, without the terminating NUL).
+pub fn raw_command_line() -> Vec<u16> {
+    use windows_sys::Win32::System::Environment::GetCommandLineW;
+    unsafe {
         let p = GetCommandLineW();
         let mut n = 0;
         while !p.is_null() && *p.add(n) != 0 {
             n += 1;
         }
-        if p.is_null() { &[] } else { std::slice::from_raw_parts(p, n) }
+        if p.is_null() { Vec::new() } else { std::slice::from_raw_parts(p, n).to_vec() }
+    }
+}
+
+/// Start `app` (NUL-terminated path) with `cl` (NUL-terminated command line) the way the `cmd` shim starts the real
+/// cmd (std handles from the inherited CRT block, else GetStdHandle, no CRT block for the child, same env, cwd and
+/// console), wait, and return its exact exit code. Ctrl+C/Ctrl+Break are ignored by this process itself.
+/// `label` and `shown` only appear in the error line when the start fails.
+pub fn run_passthrough(label: &str, shown: &str, app: &[u16], mut cl: Vec<u16>) -> i32 {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{
+        GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
     };
-    let mut cl = real_command_line(&real_w, cmd_tail(raw));
-    cl.push(0);
-    let mut app = real_w.clone();
-    app.push(0);
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess, GetStartupInfoW, INFINITE, PROCESS_INFORMATION,
+        STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+    };
 
     let mut mine: STARTUPINFOW = unsafe { std::mem::zeroed() };
     mine.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -218,7 +232,7 @@ pub fn run_cmd_shim() -> i32 {
     };
     if ok == 0 {
         let e = unsafe { GetLastError() };
-        eprintln!("cmd (code-sbx): cannot start {}: Windows error {e}", real.display());
+        eprintln!("{label} (code-sbx): cannot start {shown}: Windows error {e}");
         return 1;
     }
     unsafe {

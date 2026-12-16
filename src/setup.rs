@@ -6,7 +6,7 @@ use windows_sys::Win32::Storage::FileSystem::CreateHardLinkW;
 use crate::acl::stamp_dist_acls;
 use crate::config::SandboxConfig;
 use crate::download::{
-    MINGIT_ASSET, NODE_ASSET, NODE_LICENSE_ASSET, PYTHON_ASSET, REH_ASSET, RIPGREP_ASSET, RuntimeAsset,
+    MINGIT_ASSET, NODE_ASSET, NODE_LICENSE_ASSET, NPM_ASSET, PYTHON_ASSET, REH_ASSET, RIPGREP_ASSET, RuntimeAsset,
     WEBVIEW2_ASSET, WEBVIEW2_LOADER_SHA256, download_verified, extract_verified, sha256_file,
     verify_sha256,
 };
@@ -57,6 +57,7 @@ pub fn print_upstream_notice() {
         "  - {} {} ({}), installed as tools\\node\\LICENSE",
         NODE_LICENSE_ASSET.name, NODE_LICENSE_ASSET.version, NODE_LICENSE_ASSET.license
     );
+    println!("  - {} {} ({})", NPM_ASSET.name, NPM_ASSET.version, NPM_ASSET.license);
     println!("  - {} {} ({})", REH_ASSET.name, REH_ASSET.version, REH_ASSET.license);
     println!("  - {} {} ({})", WEBVIEW2_ASSET.name, WEBVIEW2_ASSET.version, WEBVIEW2_ASSET.license);
     println!();
@@ -355,6 +356,36 @@ pub(crate) fn install_node(
     replace_dir(&staged, &dist_root.join("tools").join("node"))
 }
 
+/// Verify the npm tarball, extract it and install its `package\` folder as `tools\npm\` (M022 1b). The folder
+/// inherits the sandbox RX grant of `tools\`; the sandbox never writes there (npm's cache and prefix live on the
+/// workspace drive). Nothing is changed when the tarball is wrong or lacks `bin\npm-cli.js` / `bin\npx-cli.js`.
+pub(crate) fn install_npm(dist_root: &Path, archive: &Path) -> Result<(), String> {
+    install_npm_pinned(dist_root, archive, NPM_ASSET.sha256)
+}
+
+fn install_npm_pinned(dist_root: &Path, archive: &Path, sha256: &str) -> Result<(), String> {
+    let staged = fresh_staging(dist_root, "npm_extract")?;
+    let result = extract_verified(archive, sha256, &staged).and_then(|()| {
+        let pkg = staged.join("package");
+        for cli in ["npm-cli.js", "npx-cli.js"] {
+            if !pkg.join("bin").join(cli).is_file() {
+                return Err(format!("npm archive missing package\\bin\\{cli}"));
+            }
+        }
+        Ok(pkg)
+    });
+    let pkg = match result {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staged);
+            return Err(e);
+        }
+    };
+    let r = replace_dir(&pkg, &dist_root.join("tools").join("npm"));
+    let _ = fs::remove_dir_all(&staged);
+    r
+}
+
 /// Verify, extract and patch the reh-web tree into `tools\reh\` (H11). Fails closed: the tree is
 /// only moved into place after every pinned patch and the three `pre\` pins verified.
 pub(crate) fn install_reh(dist_root: &Path, archive: &Path) -> Result<(), String> {
@@ -437,6 +468,7 @@ pub fn run_setup(
     let rg_zip = resolve_or_download(&RIPGREP_ASSET, cache_dir, &default_cache)?;
     let node_exe = resolve_or_download(&NODE_ASSET, cache_dir, &default_cache)?;
     let node_license = resolve_or_download(&NODE_LICENSE_ASSET, cache_dir, &default_cache)?;
+    let npm_tgz = resolve_or_download(&NPM_ASSET, cache_dir, &default_cache)?;
     let reh_tgz = resolve_or_download(&REH_ASSET, cache_dir, &default_cache)?;
     let wv2_pkg = resolve_or_download(&WEBVIEW2_ASSET, cache_dir, &default_cache)?;
 
@@ -448,6 +480,8 @@ pub fn run_setup(
     install_ripgrep(dist_root, &rg_zip)?;
     println!("setup: installing Node ...");
     install_node(dist_root, &node_exe, &node_license)?;
+    println!("setup: extracting npm ...");
+    install_npm(dist_root, &npm_tgz)?;
     println!("setup: extracting and patching IDE server ...");
     install_reh(dist_root, &reh_tgz)?;
     println!("setup: extracting WebView2 loader ...");
@@ -593,10 +627,56 @@ mod ide_component_tests {
         let d = tmp("pin");
         let err = resolve_or_download(&a, None, &d).unwrap_err();
         assert!(err.contains("pin missing"), "{err}");
-        for pinned in [&NODE_ASSET, &NODE_LICENSE_ASSET, &REH_ASSET, &WEBVIEW2_ASSET] {
+        for pinned in [&NODE_ASSET, &NODE_LICENSE_ASSET, &NPM_ASSET, &REH_ASSET, &WEBVIEW2_ASSET] {
             assert!(pinned.is_pinned(), "{}", pinned.name);
         }
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Tiny gzip tar with the npm layout (`package\bin\...`), made with the system tar like setup extracts it.
+    fn fake_npm_tgz(d: &Path, with_npx: bool) -> PathBuf {
+        let src = d.join("src-pkg");
+        let bin = src.join("package").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("npm-cli.js"), "//npm").unwrap();
+        if with_npx {
+            fs::write(bin.join("npx-cli.js"), "//npx").unwrap();
+        }
+        fs::write(src.join("package").join("package.json"), "{\"version\":\"0.0.0\"}").unwrap();
+        let tgz = d.join("npm-fake.tgz");
+        let out = std::process::Command::new(crate::system32_dir().join("tar.exe"))
+            .arg("-czf").arg(&tgz).arg("-C").arg(&src).arg("package").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        tgz
+    }
+
+    #[test]
+    fn npm_tarball_package_folder_becomes_tools_npm() {
+        let d = tmp("npm");
+        let tgz = fake_npm_tgz(&d, true);
+        let sha = crate::download::sha256_file(&tgz).unwrap();
+        install_npm_pinned(&d, &tgz, &sha).unwrap();
+        let npm = d.join("tools").join("npm");
+        assert_eq!(fs::read_to_string(npm.join("bin").join("npm-cli.js")).unwrap(), "//npm");
+        assert!(npm.join("bin").join("npx-cli.js").is_file() && npm.join("package.json").is_file());
+        assert!(!d.join("tools").join(".staging").join("npm_extract").exists(), "staging cleaned");
+        // a second install replaces the folder (old content gone)
+        fs::write(npm.join("old.txt"), "x").unwrap();
+        install_npm_pinned(&d, &tgz, &sha).unwrap();
+        assert!(!npm.join("old.txt").exists() && npm.join("bin").join("npm-cli.js").is_file());
+        assert!(!d.join("tools").join("npm.old-0").exists());
+        // a wrong hash and an archive without npx-cli.js change nothing
+        let err = install_npm_pinned(&d, &tgz, &"0".repeat(64)).unwrap_err();
+        assert!(err.contains("SHA-256 mismatch"), "{err}");
+        let d2 = tmp("npm-bad");
+        let bad = fake_npm_tgz(&d2, false);
+        let bad_sha = crate::download::sha256_file(&bad).unwrap();
+        let err = install_npm_pinned(&d2, &bad, &bad_sha).unwrap_err();
+        assert!(err.contains("npx-cli.js"), "{err}");
+        assert!(!d2.join("tools").join("npm").exists());
+        assert!(NPM_ASSET.is_pinned() && NPM_ASSET.url.ends_with(".tgz") && NPM_ASSET.filename == "npm-12.2.3.tgz");
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
     }
 
     #[test]

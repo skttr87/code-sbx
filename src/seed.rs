@@ -125,6 +125,10 @@ pub const WEB_DEFAULTS: &[(&str, &str)] = &[
         "search.exclude",
         "{\"**/.venv\":true,\"**/__pycache__\":true,\"**/*.pyc\":true,\"**/target\":true,\"**/dist\":true}",
     ),
+    // M022 1b: npm cache and global prefix live in `<workspace>\.npm`; hidden from the explorer and the file watcher
+    // (object defaults are merged with the built-in ones, like `search.exclude` above)
+    ("files.exclude", "{\"**/.npm\":true}"),
+    ("files.watcherExclude", "{\"**/.npm\":true}"),
 ];
 
 /// `{"key":value,...}` of [`WEB_DEFAULTS`] (valid JSON and valid JavaScript).
@@ -392,6 +396,8 @@ mod tests {
             "\"window.menuBarVisibility\":\"classic\"",
             "\"workbench.colorTheme\":\"Dark 2026\"",
             "\"search.exclude\":{\"**/.venv\":true,",
+            "\"files.exclude\":{\"**/.npm\":true}",
+            "\"files.watcherExclude\":{\"**/.npm\":true}",
         ] {
             assert!(j.contains(want), "{want} in {j}");
         }

@@ -77,6 +77,17 @@ pub const RIPGREP_ASSET: RuntimeAsset = RuntimeAsset {
     license: "MIT / Unlicense",
 };
 
+/// npm (M022 1b): the registry tarball, root `package\`; setup installs that folder as `tools\npm\` (run by our node,
+/// see `npmshim`). SHA-256 confirmed by the PM from the registry download.
+pub const NPM_ASSET: RuntimeAsset = RuntimeAsset {
+    name: "npm",
+    version: "12.2.3",
+    filename: "npm-12.2.3.tgz",
+    url: "https://registry.npmjs.org/npm/-/npm-12.2.3.tgz",
+    sha256: "fa0711dd513fa1386bbad3962a292cb813461cb57dedf07d6eb7efe76dffe897",
+    license: "Artistic-2.0",
+};
+
 /// Marker for a component whose SHA-256 pin has not been recorded yet.
 /// `setup` refuses any asset whose `sha256` is not a 64-digit hex string ("pin missing").
 pub const PIN_MISSING: &str = "TODO-PIN-MISSING";
@@ -595,7 +606,7 @@ fn download_once(
     res
 }
 
-/// Extract a `.zip` or `.tar.gz` archive using `C:\Windows\System32\tar.exe -xf <archive> -C <dest>`.
+/// Extract a `.zip`, `.tar.gz` or `.tgz` archive (bsdtar detects the gzip) using `C:\Windows\System32\tar.exe -xf <archive> -C <dest>`.
 pub fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("create_dir_all(`{}`) failed: {e}", dest_dir.display()))?;
