@@ -1296,7 +1296,7 @@ mod perf_tests {
         // download: the pipe server sends 100 MB
         let t0 = Instant::now();
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        s.write_all(format!("GET /down?tkn={TOKEN}&n={total} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+        s.write_all(format!("GET /down?tkn={TOKEN}&n={total} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
         let mut got = Vec::new();
         let mut buf = vec![0u8; 256 * 1024];
         let (mut body, mut ok, mut seen_head) = (0u64, true, false);
@@ -1326,7 +1326,7 @@ mod perf_tests {
         // upload: 100 MB POST into the pipe server
         let t1 = Instant::now();
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        s.write_all(format!("POST /up?tkn={TOKEN} HTTP/1.1\r\nHost: x\r\nContent-Length: {total}\r\n\r\n").as_bytes()).unwrap();
+        s.write_all(format!("POST /up?tkn={TOKEN} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {total}\r\n\r\n").as_bytes()).unwrap();
         let mut off = 0u64;
         let mut chunk = vec![0u8; 256 * 1024];
         while off < total {
@@ -1354,7 +1354,7 @@ mod perf_tests {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         s.write_all(
-            format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").as_bytes(),
+            format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").as_bytes(),
         )
         .unwrap();
         let mut head = Vec::new();

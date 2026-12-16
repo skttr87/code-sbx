@@ -68,10 +68,28 @@ pub enum Verdict {
     Deny(&'static str),
 }
 
-/// The token rule for one request head.
-pub fn check_request(h: &Head, token: &str) -> Verdict {
+/// The token rule for one request head, after the Host and (upgrade only) Origin rules: only this
+/// port on loopback names (DNS-rebinding and cross-site WebSocket defence in depth).
+pub fn check_request(h: &Head, token: &str, port: u16) -> Verdict {
     if token.is_empty() {
         return Verdict::Deny("no token configured");
+    }
+    let mut hosts = h.headers.iter().filter(|x| x.name == "host").peekable();
+    let host_ok = hosts.peek().is_some()
+        && hosts.all(|x| {
+            let v = x.value.trim();
+            v.eq_ignore_ascii_case(&format!("127.0.0.1:{port}")) || v.eq_ignore_ascii_case(&format!("localhost:{port}"))
+        });
+    if !host_ok {
+        return Verdict::Deny("bad host");
+    }
+    if h.is_websocket_upgrade()
+        && h.headers.iter().filter(|x| x.name == "origin").any(|x| {
+            let v = x.value.trim();
+            v != format!("http://127.0.0.1:{port}") && v != format!("http://localhost:{port}")
+        })
+    {
+        return Verdict::Deny("bad origin");
     }
     let tb = token.as_bytes();
     let query = h.target.split_once('?').map_or("", |x| x.1);
@@ -150,7 +168,7 @@ fn handle(mut tcp: TcpStream, ctx: &Ctx, id: usize) {
         }
     };
     let what = format!("{} http://127.0.0.1:{}{}", h.method, ctx.port, log_path(&h.target));
-    let upgrade = match check_request(&h, &ctx.token) {
+    let upgrade = match check_request(&h, &ctx.token, ctx.port) {
         Verdict::Allow { upgrade } => upgrade,
         Verdict::Deny(why) => {
             ctx.log.log(&format!("bridge {id}: deny {what} ({why})"));
@@ -217,7 +235,37 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn verdict(req: &str) -> Verdict {
-        check_request(&parse_head(req.as_bytes()).unwrap(), TOKEN)
+        check_request(&parse_head(req.as_bytes()).unwrap(), TOKEN, 47613)
+    }
+
+    #[test]
+    fn host_and_origin_must_name_this_loopback_port() {
+        let ok = Verdict::Allow { upgrade: false };
+        let get = |host: &str| verdict(&format!("GET /?tkn={TOKEN} HTTP/1.1\r\n{host}\r\n"));
+        assert_eq!(get("Host: 127.0.0.1:47613\r\n"), ok);
+        assert_eq!(get("Host: LocalHost:47613\r\n"), ok);
+        for bad in [
+            "Host: evil.example:47613\r\n",
+            "",
+            "Host: 127.0.0.1:47613.evil.com\r\n",
+            "Host: 127.0.0.1:47614\r\n",
+            "Host: 127.0.0.1\r\n",
+            "Host: 127.0.0.1:47613\r\nHost: evil.example\r\n",
+        ] {
+            assert_eq!(get(bad), Verdict::Deny("bad host"), "{bad:?}");
+        }
+        let ws = |origin: &str| {
+            verdict(&format!(
+                "GET /?tkn={TOKEN} HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n{origin}Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+            ))
+        };
+        let up = Verdict::Allow { upgrade: true };
+        assert_eq!(ws(""), up);
+        assert_eq!(ws("Origin: http://127.0.0.1:47613\r\n"), up);
+        assert_eq!(ws("Origin: http://localhost:47613\r\n"), up);
+        for bad in ["Origin: http://evil.com\r\n", "Origin: null\r\n", "Origin: http://127.0.0.1:1\r\n", "Origin: https://127.0.0.1:47613\r\n"] {
+            assert_eq!(ws(bad), Verdict::Deny("bad origin"), "{bad:?}");
+        }
     }
 
     #[test]
@@ -262,17 +310,17 @@ mod tests {
 
     #[test]
     fn token_in_query_is_accepted_and_wrong_or_missing_is_refused() {
-        assert_eq!(verdict(&format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: h\r\n\r\n")), Verdict::Allow { upgrade: false });
-        assert!(matches!(verdict("GET /?tkn=nope HTTP/1.1\r\nHost: h\r\n\r\n"), Verdict::Deny(_)));
-        assert!(matches!(verdict("GET / HTTP/1.1\r\nHost: h\r\n\r\n"), Verdict::Deny(_)));
+        assert_eq!(verdict(&format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n\r\n")), Verdict::Allow { upgrade: false });
+        assert!(matches!(verdict("GET /?tkn=nope HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n\r\n"), Verdict::Deny(_)));
+        assert!(matches!(verdict("GET / HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n\r\n"), Verdict::Deny(_)));
         // two tkn values, even when one is right
         assert!(matches!(
-            verdict(&format!("GET /?tkn={TOKEN}&tkn=x HTTP/1.1\r\nHost: h\r\n\r\n")),
+            verdict(&format!("GET /?tkn={TOKEN}&tkn=x HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n\r\n")),
             Verdict::Deny(_)
         ));
         // a wrong tkn is not rescued by a right cookie
         assert!(matches!(
-            verdict(&format!("GET /?tkn=bad HTTP/1.1\r\nHost: h\r\nCookie: vscode-tkn={TOKEN}\r\n\r\n")),
+            verdict(&format!("GET /?tkn=bad HTTP/1.1\r\nHost: 127.0.0.1:47613\r\nCookie: vscode-tkn={TOKEN}\r\n\r\n")),
             Verdict::Deny(_)
         ));
     }
@@ -280,13 +328,13 @@ mod tests {
     #[test]
     fn cookie_is_accepted_only_with_the_right_value() {
         assert_eq!(
-            verdict(&format!("GET /x HTTP/1.1\r\nHost: h\r\nCookie: a=b; vscode-tkn={TOKEN}\r\n\r\n")),
+            verdict(&format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:47613\r\nCookie: a=b; vscode-tkn={TOKEN}\r\n\r\n")),
             Verdict::Allow { upgrade: false }
         );
-        assert!(matches!(verdict("GET /x HTTP/1.1\r\nHost: h\r\nCookie: vscode-tkn=wrong\r\n\r\n"), Verdict::Deny(_)));
-        assert!(matches!(verdict("GET /x HTTP/1.1\r\nHost: h\r\nCookie: other=1\r\n\r\n"), Verdict::Deny(_)));
+        assert!(matches!(verdict("GET /x HTTP/1.1\r\nHost: 127.0.0.1:47613\r\nCookie: vscode-tkn=wrong\r\n\r\n"), Verdict::Deny(_)));
+        assert!(matches!(verdict("GET /x HTTP/1.1\r\nHost: 127.0.0.1:47613\r\nCookie: other=1\r\n\r\n"), Verdict::Deny(_)));
         assert!(matches!(
-            verdict(&format!("GET /x HTTP/1.1\r\nHost: h\r\nCookie: x-vscode-tkn={TOKEN}\r\n\r\n")),
+            verdict(&format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:47613\r\nCookie: x-vscode-tkn={TOKEN}\r\n\r\n")),
             Verdict::Deny(_)
         ));
     }
@@ -294,21 +342,21 @@ mod tests {
     #[test]
     fn websocket_upgrades_need_the_token_too() {
         let ws = "Upgrade: websocket\r\nConnection: Upgrade\r\n";
-        assert!(matches!(verdict(&format!("GET /?reconnectionToken=a HTTP/1.1\r\nHost: h\r\n{ws}\r\n")), Verdict::Deny(_)));
+        assert!(matches!(verdict(&format!("GET /?reconnectionToken=a HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n{ws}\r\n")), Verdict::Deny(_)));
         assert_eq!(
-            verdict(&format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: h\r\n{ws}\r\n")),
+            verdict(&format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n{ws}\r\n")),
             Verdict::Allow { upgrade: true }
         );
         assert_eq!(
-            verdict(&format!("GET /x HTTP/1.1\r\nHost: h\r\nCookie: vscode-tkn={TOKEN}\r\n{ws}\r\n")),
+            verdict(&format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:47613\r\nCookie: vscode-tkn={TOKEN}\r\n{ws}\r\n")),
             Verdict::Allow { upgrade: true }
         );
     }
 
     #[test]
     fn empty_configured_token_refuses_everything() {
-        let h = parse_head(b"GET /?tkn= HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
-        assert!(matches!(check_request(&h, ""), Verdict::Deny(_)));
+        let h = parse_head(b"GET /?tkn= HTTP/1.1\r\nHost: 127.0.0.1:47613\r\n\r\n").unwrap();
+        assert!(matches!(check_request(&h, "", 47613), Verdict::Deny(_)));
     }
 
     /// L9: a pipe server that is not a process of the session job (here: this test process) gets
@@ -356,7 +404,7 @@ mod tests {
         let b = Bridge::start(&d, path, TOKEN.into(), log.clone(), Some(job)).unwrap();
         let mut s = TcpStream::connect(("127.0.0.1", b.port())).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        s.write_all(format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes()).unwrap();
+        s.write_all(format!("GET /?tkn={TOKEN} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", b.port()).as_bytes()).unwrap();
         let mut resp = Vec::new();
         let _ = s.read_to_end(&mut resp);
         let resp = String::from_utf8_lossy(&resp);
