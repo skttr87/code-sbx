@@ -32,7 +32,7 @@ use windows_sys::Win32::System::Pipes::{
 
 use crate::netutil::{Pipe, ReadRes, pump_tcp_pipe};
 use crate::to_wide;
-use crate::tunnel::{LocalAddrs, ip_not_public, parse_authority};
+use crate::tunnel::{LocalAddrs, LocalNet, ip_not_public, parse_authority};
 
 /// Wire constants shared with the in-sandbox proxy.
 pub mod proto {
@@ -123,14 +123,14 @@ pub fn event_line(e: &Event) -> String {
 
 /// An address the broker may connect to: not private/loopback/link-local/CGNAT/multicast/reserved/unspecified/
 /// broadcast (IPv4 and IPv6, mapped and embedded IPv4 forms included, see `tunnel::ip_not_public`) and not one of
-/// the host's own interface addresses in any spelling.
-pub fn allowed(ip: IpAddr, local: &[IpAddr]) -> bool {
-    !ip_not_public(ip) && !local.iter().any(|l| l.to_canonical() == ip.to_canonical())
+/// inside an on-link network of the host's own interfaces (the own addresses included) in any spelling.
+pub fn allowed(ip: IpAddr, local: &[LocalNet]) -> bool {
+    !ip_not_public(ip) && !local.iter().any(|l| l.contains(ip))
 }
 
 /// The addresses to connect to, or the refusal. EVERY resolved address must be allowed: a name that also points
 /// at a private or own address is refused as a whole (no "use the public one" fallback).
-pub fn vet(addrs: Vec<SocketAddr>, local: &[IpAddr]) -> Result<Vec<SocketAddr>, Refusal> {
+pub fn vet(addrs: Vec<SocketAddr>, local: &[LocalNet]) -> Result<Vec<SocketAddr>, Refusal> {
     if addrs.is_empty() {
         return Err(Refusal::NoAddress);
     }
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn the_hosts_own_addresses_are_refused_in_every_spelling() {
-        let local = [ip("203.0.113.7"), ip("2606:4700:abcd::5"), ip("::ffff:198.51.100.9")];
+        let local = [LocalNet::from(ip("203.0.113.7")), LocalNet::from(ip("2606:4700:abcd::5")), LocalNet::from(ip("::ffff:198.51.100.9"))];
         for s in ["203.0.113.7", "::ffff:203.0.113.7", "2606:4700:abcd::5", "198.51.100.9", "::ffff:198.51.100.9"] {
             assert!(!allowed(ip(s), &local), "{s} is the host's own address");
         }
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn every_resolved_address_is_checked_and_one_bad_address_refuses_the_name() {
-        let local = [ip("203.0.113.7")];
+        let local = [LocalNet::from(ip("203.0.113.7"))];
         let good = vec![a("93.184.216.34:443"), a("[2606:4700:4700::1111]:443")];
         assert_eq!(vet(good.clone(), &local), Ok(good));
         assert_eq!(vet(vec![], &local), Err(Refusal::NoAddress));
@@ -500,6 +500,17 @@ mod tests {
         assert_eq!(vet(vec![a("93.184.216.34:443"), a("[fd00::9]:443")], &local), Err(Refusal::Address(ip("fd00::9"))));
         assert_eq!(vet(vec![a("93.184.216.34:443"), a("203.0.113.7:443")], &local), Err(Refusal::Address(ip("203.0.113.7"))));
         assert_eq!(vet(vec![a("[::ffff:127.0.0.1]:443")], &local), Err(Refusal::Address(ip("::ffff:127.0.0.1"))));
+    }
+
+    #[test]
+    fn an_address_in_an_on_link_prefix_refuses_the_name() {
+        let n = |s: &str, prefix: u8| LocalNet { addr: ip(s), prefix };
+        let v6 = [n("2606:4700:1:2::10", 64)];
+        assert_eq!(vet(vec![a("[2606:4700:1:2::99]:443")], &v6), Err(Refusal::Address(ip("2606:4700:1:2::99"))));
+        assert!(vet(vec![a("[2606:4700:1:3::99]:443")], &v6).is_ok());
+        let v4 = [n("203.0.113.5", 24)];
+        assert_eq!(vet(vec![a("203.0.113.77:443")], &v4), Err(Refusal::Address(ip("203.0.113.77"))));
+        assert!(vet(vec![a("198.51.100.7:443")], &v4).is_ok());
     }
 
     #[test]

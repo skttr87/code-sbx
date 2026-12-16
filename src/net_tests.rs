@@ -288,7 +288,7 @@ fn host_net_a2_public_direct_blocked_and_broker_filters() {
     assert_eq!(rows.len(), direct.len(), "{o}");
     // an address of THIS PC is local traffic (the stack answers itself: refused 10061 or not available 10049, and
     // the host's own listeners are not visible to the AppContainer); every other target must be 10013
-    let own: Vec<String> = crate::tunnel::LocalAddrs::system().get().iter().map(|a| a.to_string()).collect();
+    let own: Vec<String> = crate::tunnel::LocalAddrs::system().get().iter().map(|a| a.addr.to_string()).collect();
     for (t, r) in direct.iter().zip(&rows) {
         let ip = t.rsplit_once(':').unwrap().0;
         let code = if own.iter().any(|a| a == ip) { r[2] != "OPEN" && ["10013", "10061", "10049"].contains(&r[2]) } else { r[2] == "10013" };

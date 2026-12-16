@@ -411,19 +411,62 @@ fn describe(d: &Decision) -> String {
 /// (loopback, LAN, link-local, CGNAT, multicast, reserved, unique-local ...) is dropped after DNS
 /// resolution, so a name or odd numeric form that resolves there never reaches host or LAN services.
 /// The caller connects only to the returned (checked) addresses.
-/// An address equal to one of the host's own interface addresses (`local`) is refused too, in any spelling
+/// An address inside an on-link network of the host (`local`) is refused too, in any spelling
 /// (an IPv4-mapped IPv6 form is compared as IPv4).
-pub fn filter_external(addrs: Vec<SocketAddr>, local: &[IpAddr]) -> Vec<SocketAddr> {
-    addrs
-        .into_iter()
-        .filter(|a| !ip_not_public(a.ip()) && !local.iter().any(|l| l.to_canonical() == a.ip().to_canonical()))
-        .collect()
+pub fn filter_external(addrs: Vec<SocketAddr>, local: &[LocalNet]) -> Vec<SocketAddr> {
+    addrs.into_iter().filter(|a| !ip_not_public(a.ip()) && !local.iter().any(|l| l.contains(a.ip()))).collect()
 }
 
-/// The host's own unicast addresses (all adapters), refreshed at most every 30 s (F1 follow-up R3a).
+/// One unicast address of the host with its on-link prefix length: every address inside that prefix is on the
+/// host's own network (a LAN device with a global IPv6 or public IPv4 address included).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalNet {
+    pub addr: IpAddr,
+    pub prefix: u8,
+}
+
+impl LocalNet {
+    /// True when `ip` lies in this network. Both sides are compared in canonical form (an IPv4-mapped IPv6 is
+    /// IPv4); different families never match.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let (net, prefix) = match self.addr {
+            IpAddr::V6(a) => match a.to_ipv4_mapped() {
+                Some(m) => (IpAddr::V4(m), if self.prefix >= 96 { self.prefix - 96 } else { 32 }),
+                None => (self.addr, self.prefix),
+            },
+            IpAddr::V4(_) => (self.addr, self.prefix),
+        };
+        match (net, ip.to_canonical()) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a) ^ u32::from(b)).checked_shr(32u32.saturating_sub(u32::from(prefix))).unwrap_or(0) == 0,
+            (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a) ^ u128::from(b)).checked_shr(128u32.saturating_sub(u32::from(prefix))).unwrap_or(0) == 0,
+            _ => false,
+        }
+    }
+}
+
+impl From<IpAddr> for LocalNet {
+    /// The exact address (full-length prefix).
+    fn from(addr: IpAddr) -> Self {
+        Self { addr, prefix: if addr.is_ipv4() { 32 } else { 128 } }
+    }
+}
+
+/// Prefix length to trust for an adapter address: a too-broad prefix must never block the internet, so IPv4 uses
+/// the reported length only within 16..=32 and IPv6 only within 48..=128; anything else means the exact address.
+fn sane_prefix(ip: IpAddr, len: u8) -> u8 {
+    match ip {
+        IpAddr::V4(_) if (16..=32).contains(&len) => len,
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) if (48..=128).contains(&len) => len,
+        IpAddr::V6(_) => 128,
+    }
+}
+
+/// The host's own unicast addresses with their on-link prefixes (all adapters), refreshed at most every 30 s
+/// (F1 follow-up R3a).
 pub struct LocalAddrs {
-    cache: std::sync::Mutex<(Option<Instant>, Vec<IpAddr>)>,
-    source: Box<dyn Fn() -> Vec<IpAddr> + Send + Sync>,
+    cache: std::sync::Mutex<(Option<Instant>, Vec<LocalNet>)>,
+    source: Box<dyn Fn() -> Vec<LocalNet> + Send + Sync>,
 }
 
 const LOCAL_REFRESH: Duration = Duration::from_secs(30);
@@ -434,15 +477,15 @@ impl LocalAddrs {
         Self::with_source(Box::new(enumerate_local_addresses))
     }
 
-    pub fn with_source(source: Box<dyn Fn() -> Vec<IpAddr> + Send + Sync>) -> Self {
+    pub fn with_source(source: Box<dyn Fn() -> Vec<LocalNet> + Send + Sync>) -> Self {
         Self { cache: std::sync::Mutex::new((None, Vec::new())), source }
     }
 
-    pub fn get(&self) -> Vec<IpAddr> {
+    pub fn get(&self) -> Vec<LocalNet> {
         self.get_at(Instant::now())
     }
 
-    pub fn get_at(&self, now: Instant) -> Vec<IpAddr> {
+    pub fn get_at(&self, now: Instant) -> Vec<LocalNet> {
         let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if g.0.is_none_or(|t| now.saturating_duration_since(t) >= LOCAL_REFRESH) {
             let fresh = (self.source)();
@@ -456,8 +499,8 @@ impl LocalAddrs {
     }
 }
 
-/// Unicast addresses of every adapter (read-only system query).
-fn enumerate_local_addresses() -> Vec<IpAddr> {
+/// Unicast addresses of every adapter with their on-link prefix (read-only system query).
+fn enumerate_local_addresses() -> Vec<LocalNet> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
     use windows_sys::Win32::Networking::WinSock::{SOCKADDR_IN, SOCKADDR_IN6};
     let mut out = Vec::new();
@@ -489,10 +532,13 @@ fn enumerate_local_addresses() -> Vec<IpAddr> {
             while !u.is_null() {
                 let sa = (*u).Address.lpSockaddr;
                 if !sa.is_null() {
-                    match (*sa).sa_family {
-                        2 => out.push(IpAddr::from((*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr.to_ne_bytes())),
-                        23 => out.push(IpAddr::from((*sa.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte)),
-                        _ => {}
+                    let ip = match (*sa).sa_family {
+                        2 => Some(IpAddr::from((*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr.to_ne_bytes())),
+                        23 => Some(IpAddr::from((*sa.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte)),
+                        _ => None,
+                    };
+                    if let Some(addr) = ip {
+                        out.push(LocalNet { addr, prefix: sane_prefix(addr, (*u).OnLinkPrefixLength) });
                     }
                 }
                 u = (*u).Next;
@@ -1216,16 +1262,16 @@ mod tests {
     #[test]
     fn the_hosts_own_interface_addresses_are_refused_in_any_spelling() {
         let a = |s: &str| s.parse::<SocketAddr>().unwrap();
-        let local: Vec<IpAddr> = vec!["203.0.113.7".parse().unwrap(), "2606:4700:abcd::5".parse().unwrap()];
+        let local: Vec<LocalNet> = vec![LocalNet::from("203.0.113.7".parse::<IpAddr>().unwrap()), LocalNet::from("2606:4700:abcd::5".parse::<IpAddr>().unwrap())];
         for s in ["203.0.113.7:80", "203.0.113.7:443", "[::ffff:203.0.113.7]:80", "[2606:4700:abcd::5]:80"] {
             assert!(filter_external(vec![a(s)], &local).is_empty(), "{s} is a local address");
         }
         assert_eq!(filter_external(vec![a("203.0.113.8:80"), a("[2606:4700:abcd::6]:80")], &local).len(), 2);
         // the mapped form in the LIST also matches the plain address
-        let mapped: Vec<IpAddr> = vec!["::ffff:198.51.100.9".parse().unwrap()];
+        let mapped: Vec<LocalNet> = vec![LocalNet::from("::ffff:198.51.100.9".parse::<IpAddr>().unwrap())];
         assert!(filter_external(vec![a("198.51.100.9:80")], &mapped).is_empty());
         // injected list through connect_external: a literal local address is refused before any connection
-        let l = LocalAddrs::with_source(Box::new(|| vec!["203.0.113.7".parse().unwrap()]));
+        let l = LocalAddrs::with_source(Box::new(|| vec![LocalNet::from("203.0.113.7".parse::<IpAddr>().unwrap())]));
         assert_eq!(connect_external("203.0.113.7", 80, &l).err().as_deref(), Some(REFUSED_PRIVATE));
     }
 
@@ -1236,7 +1282,7 @@ mod tests {
         let c2 = calls.clone();
         let l = LocalAddrs::with_source(Box::new(move || {
             c2.fetch_add(1, Ordering::SeqCst);
-            vec!["203.0.113.7".parse().unwrap()]
+            vec![LocalNet::from("203.0.113.7".parse::<IpAddr>().unwrap())]
         }));
         let t0 = Instant::now();
         assert_eq!(l.get_at(t0).len(), 1);
@@ -1252,7 +1298,60 @@ mod tests {
     #[test]
     fn the_system_enumeration_finds_the_loopback_adapter_addresses() {
         let all = enumerate_local_addresses();
-        assert!(all.iter().any(|a| a.is_loopback()), "{all:?}");
+        assert!(all.iter().any(|a| a.addr.is_loopback()), "{all:?}");
+    }
+
+    fn net(s: &str, prefix: u8) -> LocalNet {
+        LocalNet { addr: s.parse().unwrap(), prefix }
+    }
+
+    #[test]
+    fn local_net_contains_the_prefix_only() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let v6 = net("2606:4700:1:2::10", 64);
+        assert!(v6.contains(ip("2606:4700:1:2::99")));
+        assert!(v6.contains(ip("2606:4700:1:2:ffff:ffff:ffff:ffff")));
+        assert!(!v6.contains(ip("2606:4700:1:3::99")));
+        let v4 = net("203.0.113.5", 24);
+        assert!(v4.contains(ip("203.0.113.77")));
+        assert!(v4.contains(ip("::ffff:203.0.113.77")));
+        assert!(!v4.contains(ip("203.0.114.77")));
+        assert!(!v4.contains(ip("2606:4700:1:2::99")));
+        assert!(!v6.contains(ip("203.0.113.5")));
+        let exact4 = net("203.0.113.5", 32);
+        assert!(exact4.contains(ip("203.0.113.5")) && !exact4.contains(ip("203.0.113.6")));
+        let exact6 = net("2606:4700:1:2::10", 128);
+        assert!(exact6.contains(ip("2606:4700:1:2::10")) && !exact6.contains(ip("2606:4700:1:2::11")));
+        assert!(LocalNet::from(ip("::ffff:203.0.113.5")).contains(ip("203.0.113.5")));
+        assert_eq!(LocalNet::from(ip("203.0.113.5")).prefix, 32);
+        assert_eq!(LocalNet::from(ip("2606:4700::1")).prefix, 128);
+    }
+
+    #[test]
+    fn too_broad_prefixes_fall_back_to_the_exact_address() {
+        let v4: IpAddr = "203.0.113.5".parse().unwrap();
+        let v6: IpAddr = "2606:4700:1:2::10".parse().unwrap();
+        assert_eq!(sane_prefix(v4, 8), 32);
+        assert_eq!(sane_prefix(v4, 15), 32);
+        assert_eq!(sane_prefix(v4, 16), 16);
+        assert_eq!(sane_prefix(v4, 24), 24);
+        assert_eq!(sane_prefix(v4, 0), 32);
+        assert_eq!(sane_prefix(v6, 32), 128);
+        assert_eq!(sane_prefix(v6, 47), 128);
+        assert_eq!(sane_prefix(v6, 48), 48);
+        assert_eq!(sane_prefix(v6, 64), 64);
+        assert_eq!(sane_prefix(v6, 0), 128);
+    }
+
+    #[test]
+    fn addresses_in_an_on_link_prefix_are_dropped() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let local = [net("2606:4700:1:2::10", 64)];
+        assert!(filter_external(vec![a("[2606:4700:1:2::99]:80")], &local).is_empty());
+        assert_eq!(filter_external(vec![a("[2606:4700:1:3::99]:80")], &local).len(), 1);
+        let local = [net("203.0.113.5", 24)];
+        assert!(filter_external(vec![a("203.0.113.77:80")], &local).is_empty());
+        assert_eq!(filter_external(vec![a("198.51.100.7:80")], &local).len(), 1);
     }
 
     #[test]
