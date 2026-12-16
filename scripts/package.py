@@ -50,6 +50,7 @@ REQUIRED_RELEASE_FILES = [
     "code-sbx.exe",
     "setup.bat",
     "diagnose.bat",
+    "updater.bat",
     "sandbox.toml",
     "branding/brand.toml",
     "branding/icon.ico",
@@ -179,6 +180,7 @@ def stage_clean_release(repo_root: Path, stage_dir: Path) -> None:
     shutil.copy2(repo_root / "assets" / "README.md", stage_dir / "README.md")
     shutil.copy2(repo_root / "assets" / "setup.bat", stage_dir / "setup.bat")
     shutil.copy2(repo_root / "assets" / "diagnose.bat", stage_dir / "diagnose.bat")
+    shutil.copy2(repo_root / "assets" / "updater.bat", stage_dir / "updater.bat")
 
     brand_dst = stage_dir / "branding"
     brand_dst.mkdir(parents=True, exist_ok=True)

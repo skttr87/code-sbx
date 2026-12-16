@@ -169,6 +169,7 @@ fn m006_package_guard_clean_and_negative_cases() {
     fs::copy(root.join("assets").join("README.md"), clean_stage.join("README.md")).expect("copy README.md");
     fs::copy(root.join("assets").join("setup.bat"), clean_stage.join("setup.bat")).expect("copy setup.bat");
     fs::copy(root.join("assets").join("diagnose.bat"), clean_stage.join("diagnose.bat")).expect("copy diagnose.bat");
+    fs::copy(root.join("assets").join("updater.bat"), clean_stage.join("updater.bat")).expect("copy updater.bat");
     fs::copy(root.join("branding").join("brand.toml"), clean_stage.join("branding").join("brand.toml")).expect("copy brand.toml");
     fs::copy(root.join("branding").join("icon.ico"), clean_stage.join("branding").join("icon.ico")).expect("copy icon.ico");
     fs::copy(root.join("branding").join("icon.svg"), clean_stage.join("branding").join("icon.svg")).expect("copy icon.svg");

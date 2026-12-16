@@ -62,6 +62,8 @@ fn print_help() {
     println!("  setup [--cache-dir <dir>] [--accept-host-changes]");
     println!("                          Download/verify and install the IDE server, Node, Python, MinGit,");
     println!("                          rg and the WebView2 loader (SHA-256 pinned; offline from --cache-dir)");
+    println!("  update                  Update code-sbx to the latest GitHub release (asks first; stops while code-sbx runs;");
+    println!("                          replaces only the program files, then runs setup). Only when you run it.");
     println!("  self-test [--host]      Run the checks that need no sandbox session (or --host with reversible HKCU test)");
     println!("  self-test --isolation [--accept-host-changes]");
     println!("                          Start a sandbox session, run the launch self-test, a short command");
@@ -142,6 +144,8 @@ fn main() {
         std::process::exit(2);
     }
     let dist_root = resolve_dist_root();
+    // an earlier `update` left the old program file behind
+    code_sbx::update::remove_old_exe(&dist_root);
     // release builds abort on a panic: leave one line (location only) in data\security.log first
     {
         let log_path = dist_root.join("data").join(code_sbx::watcher::SECURITY_LOG_FILE);
@@ -180,6 +184,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("update") => std::process::exit(code_sbx::update::run_update_command(&dist_root)),
         Some("logout") => {
             if let Err(e) = run_logout(&dist_root) {
                 eprintln!("logout failed: {e}");

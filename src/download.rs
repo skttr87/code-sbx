@@ -350,12 +350,14 @@ struct Progress {
     console: bool,
     last: Option<std::time::Instant>,
     shown: bool,
+    /// The final line says (SHA-256 ok) only when the download is checked against a pin right here.
+    pinned: bool,
 }
 
 impl Progress {
-    fn new(name: &str, total: Option<u64>) -> Self {
+    fn new(name: &str, total: Option<u64>, pinned: bool) -> Self {
         use std::io::IsTerminal;
-        Self { name: name.to_string(), total, console: std::io::stdout().is_terminal(), last: None, shown: false }
+        Self { name: name.to_string(), total, console: std::io::stdout().is_terminal(), last: None, shown: false, pinned }
     }
 
     fn update(&mut self, done: u64) {
@@ -375,10 +377,11 @@ impl Progress {
     /// End the line: the final text on success, a plain line break on failure.
     fn finish(&self, ok: bool) {
         if ok {
+            let tail = if self.pinned { "done (SHA-256 ok)" } else { "done" };
             if self.console {
-                println!("\r  {:<78}", format!("{}: done (SHA-256 ok)", self.name));
+                println!("\r  {:<78}", format!("{}: {tail}", self.name));
             } else {
-                println!("  {}: done (SHA-256 ok)", self.name);
+                println!("  {}: {tail}", self.name);
             }
         } else if self.shown {
             println!();
@@ -403,10 +406,20 @@ const RETRY_WAITS_SECS: [u64; 2] = [2, 5];
 /// Download with up to 3 attempts (waits of 2 s and 5 s) for transient network errors; see
 /// [`download_once`]. The final error is the last attempt's message.
 pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str, name: &str) -> Result<(), String> {
+    download_retrying(url, dest, Some(expected_sha256), name, "code-sbx/0.1")
+}
+
+/// The same download without a pin (the caller checks the bytes afterwards) and with its own User-Agent;
+/// used by update for the release JSON, SHA256SUMS and the zip.
+pub fn download_file(url: &str, dest: &Path, name: &str, user_agent: &str) -> Result<(), String> {
+    download_retrying(url, dest, None, name, user_agent)
+}
+
+fn download_retrying(url: &str, dest: &Path, expected_sha256: Option<&str>, name: &str, agent: &str) -> Result<(), String> {
     let attempts = RETRY_WAITS_SECS.len() + 1;
     for attempt in 1..=attempts {
         let transient = std::cell::RefCell::new(None::<String>);
-        let Err(e) = download_once(url, dest, expected_sha256, name, &transient) else {
+        let Err(e) = download_once(url, dest, expected_sha256, name, agent, &transient) else {
             return Ok(());
         };
         match transient.into_inner() {
@@ -425,8 +438,9 @@ pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str, name: &s
 fn download_once(
     url: &str,
     dest: &Path,
-    expected_sha256: &str,
+    expected_sha256: Option<&str>,
     name: &str,
+    agent: &str,
     transient: &std::cell::RefCell<Option<String>>,
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
@@ -443,7 +457,7 @@ fn download_once(
     let mut progress_slot: Option<Progress> = None;
     let res = (|| -> Result<(), String> {
         let (host, port, path) = parse_https_url(url)?;
-        let agent_w = to_wide("code-sbx/0.1");
+        let agent_w = to_wide(agent);
         // H5: follow the Windows proxy setting (WPAD/PAC/manual, Windows 8.1+); older systems refuse the
         // access type with ERROR_INVALID_PARAMETER and get the netsh/WinHTTP default as before
         let open = |access| unsafe { WinHttpOpen(agent_w.as_ptr(), access, null(), null(), 0) };
@@ -539,7 +553,7 @@ fn download_once(
                 null_mut(),
             )
         } != 0;
-        let progress = progress_slot.insert(Progress::new(name, have_len.then_some(u64::from(total_len))));
+        let progress = progress_slot.insert(Progress::new(name, have_len.then_some(u64::from(total_len)), expected_sha256.is_some()));
         let mut done_bytes = 0u64;
 
         let mut out_file = File::create(&part_path)
@@ -584,7 +598,10 @@ fn download_once(
             .map_err(|e| format!("flush(`{}`) failed: {e}", part_path.display()))?;
         drop(out_file);
 
-        let verified = verify_sha256(&part_path, expected_sha256);
+        let verified = match expected_sha256 {
+            Some(h) => verify_sha256(&part_path, h),
+            None => Ok(()),
+        };
         if verified.is_ok() {
             progress.finish(true);
         }

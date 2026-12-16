@@ -247,7 +247,11 @@ Known gap: when Windows logs off or shuts down while a session is open, the sand
 
 ## Updates
 
-- code-sbx does not update itself or its components from upstream. They change only through a new code-sbx release that has already been tested.
+- To update, close code-sbx and double-click `updater.bat` (or run `.\code-sbx.exe update`). It asks GitHub for the latest code-sbx release, shows the version and the first lines of its release notes, and asks before it changes anything. It then downloads the release zip, checks it against the release's `SHA256SUMS`, replaces only the code-sbx program files, and runs setup. `data\`, `workspace\`, `tools\` and `sandbox.local.toml` are not touched. It refuses while code-sbx is running.
+- Nothing is checked automatically: code-sbx only contacts GitHub when you run the updater, and it sends nothing of yours. The `SHA256SUMS` file comes from the same release, so the check protects against broken or changed downloads, not against a compromised GitHub account.
+- The previous program file stays as `code-sbx.old.exe` until the next start. To go back further, unpack the previous release zip over the code-sbx folder and run `setup.bat`.
+- Updating from v0.1.5 or older (no `updater.bat` yet): unpack the new zip over the code-sbx folder and run `setup.bat` again. Setup installs what the new version needs (for example npm in v0.1.6).
+- Components (IDE server, Node.js, npm, Python, Git, ripgrep) change only through a new code-sbx release that has already been tested.
 - IDE update checks, extension update checks, automatic extension updates and telemetry are off by default in the IDE. They are defaults, not locks: you can change them in Settings, and if you turn on Auto Update on one extension's page, that extension is updated from the extension gallery.
 
 

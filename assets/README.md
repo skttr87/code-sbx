@@ -38,8 +38,9 @@ Lately, AI coding agents seem to make more unpredictable, sometimes hallucinated
 Requirements: Windows 11, or Windows 10 (designed for, not tested yet). No administrator password needed.
 
 1. Download & Unzip: Get the [latest release](https://github.com/skttr87/code-sbx/releases/latest) and unzip it to a folder outside your C: drive (for example, D:\code-sbx).
-2. First-Time Setup: Double-click `setup.bat`, type `y`, and press Enter to download the required tools (~450 MB). Close the window once it finishes.
+2. First-Time Setup: Double-click `setup.bat`, type `y`, and press Enter to download the required tools (~460 MB). Close the window once it finishes.
 3. Launch: Double-click `code-sbx.exe` to open the editor.
+4. Update later: close code-sbx and double-click `updater.bat`. It asks before it changes anything and keeps your projects, settings and sign-ins. Coming from v0.1.5 or older: unzip the new release over your folder and run `setup.bat` again.
 
 > [!NOTE]
 > code-sbx is not code-signed yet. If Windows SmartScreen warns you, click **More info**, then **Run anyway**.

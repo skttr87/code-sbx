@@ -72,6 +72,7 @@ pub mod startscreen;
 pub mod token;
 pub mod theme;
 pub mod tunnel;
+pub mod update;
 pub mod warn;
 pub mod watcher;
 pub mod window;
