@@ -787,6 +787,15 @@ mod tests {
         let foreign = label_key(other);
         reg_set_default(&format!(r"{foreign}\DefaultLabel"), "someone-else").unwrap();
         reg_set_default(&format!(r"{foreign}\DefaultIcon"), r"C:\other.ico,0").unwrap();
+        struct ForeignKeys(String);
+        impl Drop for ForeignKeys {
+            fn drop(&mut self) {
+                reg_delete_key(&format!(r"{}\DefaultLabel", self.0));
+                reg_delete_key(&format!(r"{}\DefaultIcon", self.0));
+                reg_delete_key(&self.0);
+            }
+        }
+        let foreign_guard = ForeignKeys(foreign.clone());
 
         let mut g = DriveGuard::map(&ws, &data, &letter.to_string()).unwrap();
         assert_eq!(g.letter(), letter);
@@ -819,9 +828,7 @@ mod tests {
         assert!(!rep.labels_removed.contains(&other));
 
         // Test cleans up its own foreign entry.
-        reg_delete_key(&format!(r"{foreign}\DefaultLabel"));
-        reg_delete_key(&format!(r"{foreign}\DefaultIcon"));
-        reg_delete_key(&foreign);
+        drop(foreign_guard);
         assert!(!reg_key_exists(&foreign));
 
         let logtxt = std::fs::read_to_string(data.join("host-changes.log")).unwrap();

@@ -236,10 +236,30 @@ fn check_reparse_inside_root(path: &Path, canonical_root: &str) -> Result<(), St
     Ok(())
 }
 
+/// The allowed root itself must be a real folder: a junction there would move the whole workspace.
+fn refuse_linked_root(root_handle: HANDLE, root: &Path) -> Result<(), String> {
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(root_handle, &raw mut info) } == 0 {
+        return Err(format!(
+            "GetFileInformationByHandle(`{}`) failed: {}",
+            root.display(),
+            last_win32_error()
+        ));
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(format!(
+            "Refusing `{}`: it is a link (reparse point); projects must live in the real workspace folder",
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Verify that `target` (and any reparse points inside it) does not escape `allowed_root`.
 /// Uses `read_dir` entry attributes so regular non-reparse files never incur `CreateFileW` calls.
 pub fn validate_no_escaping_reparse_points(target: &Path, allowed_root: &Path) -> Result<(), String> {
     let root_handle = open_reparse_safe(allowed_root, 0, false)?;
+    refuse_linked_root(root_handle.as_raw(), allowed_root)?;
     let canonical_root = normalize_dos_path(&final_path_from_handle(root_handle.as_raw())?);
 
     let target_h = open_reparse_safe(target, 0, false)?;
@@ -292,6 +312,7 @@ pub fn validate_no_escaping_reparse_points(target: &Path, allowed_root: &Path) -
 /// Returns `Ok(true)` if `SE_DACL_PROTECTED` was cleared, `Ok(false)` if already inheriting.
 pub fn heal_project_inheritance(project_dir: &Path, workspace_root: &Path) -> Result<bool, String> {
     let ws_h = open_reparse_safe(workspace_root, 0, false)?;
+    refuse_linked_root(ws_h.as_raw(), workspace_root)?;
     let canon_ws = normalize_dos_path(&final_path_from_handle(ws_h.as_raw())?);
 
     let handle = open_reparse_safe(project_dir, READ_CONTROL | WRITE_DAC, false)?;
@@ -1043,6 +1064,25 @@ mod tests {
         let out = sd_to_sddl(sd);
         unsafe { LocalFree(sd.cast()) };
         out
+    }
+
+    #[test]
+    fn a_linked_allowed_root_is_refused() {
+        let root = project_tmp(&format!("acl-linkroot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let _g = TmpGuard(root.clone());
+        let real = root.join("real");
+        fs::create_dir_all(real.join("p")).unwrap();
+        let link = root.join("ws-link");
+        assert!(crate::safefs::test_support::junction(&link, &real));
+        validate_no_escaping_reparse_points(&real.join("p"), &real).unwrap();
+        for e in [
+            validate_no_escaping_reparse_points(&link.join("p"), &link).unwrap_err(),
+            heal_project_inheritance(&link.join("p"), &link).unwrap_err(),
+        ] {
+            assert!(e.contains("is a link") && e.contains("real workspace folder"), "{e}");
+        }
+        let _ = fs::remove_dir(&link);
     }
 
     #[test]

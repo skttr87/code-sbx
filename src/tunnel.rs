@@ -412,9 +412,13 @@ fn describe(d: &Decision) -> String {
 /// resolution, so a name or odd numeric form that resolves there never reaches host or LAN services.
 /// The caller connects only to the returned (checked) addresses.
 /// An address inside an on-link network of the host (`local`) is refused too, in any spelling
-/// (an IPv4-mapped IPv6 form is compared as IPv4).
+/// (an IPv4-mapped IPv6 form is compared as IPv4). Like the broker, a name with any such address is
+/// refused as a whole (empty result), so a mixed public/private answer is never half-used.
 pub fn filter_external(addrs: Vec<SocketAddr>, local: &[LocalNet]) -> Vec<SocketAddr> {
-    addrs.into_iter().filter(|a| !ip_not_public(a.ip()) && !local.iter().any(|l| l.contains(a.ip()))).collect()
+    if addrs.iter().any(|a| ip_not_public(a.ip()) || local.iter().any(|l| l.contains(a.ip()))) {
+        return Vec::new();
+    }
+    addrs
 }
 
 /// One unicast address of the host with its on-link prefix length: every address inside that prefix is on the
@@ -1219,7 +1223,8 @@ mod tests {
     fn resolved_loopback_addresses_are_dropped_before_connecting() {
         let a = |s: &str| s.parse::<SocketAddr>().unwrap();
         let kept = filter_external(vec![a("127.0.0.1:80"), a("[::1]:80"), a("0.0.0.0:80"), a("[::ffff:127.0.0.1]:80"), a("93.184.216.34:80")], &[]);
-        assert_eq!(kept, vec![a("93.184.216.34:80")]);
+        assert!(kept.is_empty(), "a name that also resolves to loopback is refused as a whole");
+        assert_eq!(filter_external(vec![a("93.184.216.34:80")], &[]), vec![a("93.184.216.34:80")]);
     }
 
     #[test]
@@ -1239,8 +1244,8 @@ mod tests {
         for s in good {
             assert_eq!(filter_external(vec![a(s)], &[]), vec![a(s)], "{s} must stay");
         }
-        // a name that resolves to a mix keeps only the public address (connects only to checked addresses)
-        assert_eq!(filter_external(vec![a("192.168.1.9:80"), a("93.184.216.34:80")], &[]), vec![a("93.184.216.34:80")]);
+        // a name that resolves to a mix is refused as a whole (same as the broker)
+        assert!(filter_external(vec![a("192.168.1.9:80"), a("93.184.216.34:80")], &[]).is_empty());
     }
 
     #[test]

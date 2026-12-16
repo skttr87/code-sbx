@@ -41,11 +41,19 @@ static MODE: AtomicU8 = AtomicU8::new(0);
 
 /// The mode every sandbox spawn of this process uses right now.
 pub fn current() -> NetMode {
-    if MODE.load(Ordering::SeqCst) == 1 { NetMode::Proxy } else { NetMode::Product }
+    decode(MODE.load(Ordering::SeqCst))
 }
 
 pub fn set_current(m: NetMode) {
-    MODE.store(u8::from(m == NetMode::Proxy), Ordering::SeqCst);
+    MODE.store(encode(m), Ordering::SeqCst);
+}
+
+fn encode(m: NetMode) -> u8 {
+    u8::from(m == NetMode::Proxy)
+}
+
+fn decode(v: u8) -> NetMode {
+    if v == 1 { NetMode::Proxy } else { NetMode::Product }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -373,13 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_switch_round_trips() {
-        let before = current();
-        set_current(NetMode::Proxy);
-        assert_eq!(current(), NetMode::Proxy);
-        set_current(NetMode::Product);
-        assert_eq!(current(), NetMode::Product);
-        set_current(before);
+    fn the_mode_encoding_round_trips() {
+        for m in [NetMode::Proxy, NetMode::Product] {
+            assert_eq!(decode(encode(m)), m);
+        }
+        assert_eq!(decode(0), NetMode::Product);
+        assert_eq!(decode(7), NetMode::Product);
     }
 
     /// The category query works on this PC without admin (reads only, nothing is changed).

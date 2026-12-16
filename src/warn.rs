@@ -318,7 +318,14 @@ fn spawn_ui_thread() -> Result<Running, String> {
             let _ = join.join();
             Err(e)
         }
-        Err(_) => Err("the badge thread did not report back".into()),
+        Err(_) => {
+            queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(Cmd::Stop);
+            // it may have reported just after the timeout and already be waiting for messages: wake it
+            if let Ok(Ok(tid)) = rx.try_recv() {
+                unsafe { PostThreadMessageW(tid, WM_APP_CMD, 0, 0) };
+            }
+            Err("the badge thread did not report back".into())
+        }
     }
 }
 
@@ -356,8 +363,10 @@ fn ui_thread(queue: Arc<Mutex<VecDeque<Cmd>>>, ready: std::sync::mpsc::Sender<Re
         }
         let mut msg: MSG = zeroed();
         PeekMessageW(&raw mut msg, null_mut(), 0, 0, PM_NOREMOVE); // the queue exists before the id is handed out
-        let _ = ready.send(Ok(GetCurrentThreadId()));
-        'outer: while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+        // nobody waits any more (spawn gave up) or a Stop is already queued: skip the loop and clean up
+        let abandoned = ready.send(Ok(GetCurrentThreadId())).is_err()
+            || queue.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| matches!(c, Cmd::Stop));
+        'outer: while !abandoned && GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
             if msg.hwnd.is_null() && msg.message == WM_APP_CMD {
                 let cmds: Vec<Cmd> = queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
                 for c in cmds {

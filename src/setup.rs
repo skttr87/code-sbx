@@ -7,7 +7,7 @@ use crate::acl::stamp_dist_acls;
 use crate::config::SandboxConfig;
 use crate::download::{
     MINGIT_ASSET, NODE_ASSET, NODE_LICENSE_ASSET, PYTHON_ASSET, REH_ASSET, RIPGREP_ASSET, RuntimeAsset,
-    WEBVIEW2_ASSET, WEBVIEW2_LOADER_SHA256, download_verified, extract_archive, extract_verified, sha256_file,
+    WEBVIEW2_ASSET, WEBVIEW2_LOADER_SHA256, download_verified, extract_verified, sha256_file,
     verify_sha256,
 };
 use crate::reh_patch::{apply_reh_patches, verify_webview_pre_files};
@@ -165,18 +165,7 @@ pub(crate) fn install_python(dist_root: &Path, archive: &Path) -> Result<(), Str
     // product-owned Lib\sitecustomize.py (0o700 temp folders, multiprocessing pipes under LOCAL\)
     stage_sitecustomize(&extracted_py)?;
 
-    let target_py = tools_dir.join("python");
-    if target_py.exists() {
-        fs::remove_dir_all(&target_py)
-            .map_err(|e| format!("clean(`{}`) failed: {e}", target_py.display()))?;
-    }
-    fs::rename(&extracted_py, &target_py).map_err(|e| {
-        format!(
-            "rename(`{}` -> `{}`) failed: {e}",
-            extracted_py.display(),
-            target_py.display()
-        )
-    })?;
+    replace_dir(&extracted_py, &tools_dir.join("python"))?;
     let _ = fs::remove_dir_all(&staging_root);
     Ok(())
 }
@@ -192,7 +181,6 @@ fn install_mingit(dist_root: &Path, archive: &Path) -> Result<(), String> {
 /// Verify the archive hash, extract the busybox MinGit to `tools\git` and create the runtime
 /// `ucrt64\bin\sh.exe` (a byte copy of busybox.exe, never bundled; S24).
 pub(crate) fn install_mingit_core(dist_root: &Path, archive: &Path) -> Result<(), String> {
-    verify_sha256(archive, MINGIT_ASSET.sha256)?;
     let tools_dir = dist_root.join("tools");
     let staging_root = tools_dir.join(".staging").join("git_extract");
     if staging_root.exists() {
@@ -200,7 +188,7 @@ pub(crate) fn install_mingit_core(dist_root: &Path, archive: &Path) -> Result<()
             .map_err(|e| format!("clean(`{}`) failed: {e}", staging_root.display()))?;
     }
 
-    extract_archive(archive, &staging_root)?;
+    extract_verified(archive, MINGIT_ASSET.sha256, &staging_root)?;
 
     let extracted_git = if staging_root.join("cmd").join("git.exe").is_file() {
         staging_root.clone()
@@ -219,22 +207,10 @@ pub(crate) fn install_mingit_core(dist_root: &Path, archive: &Path) -> Result<()
     fs::write(etc_dir.join("gitconfig"), gitconfig)
         .map_err(|e| format!("write(etc\\gitconfig) failed: {e}"))?;
 
-    let target_git = tools_dir.join("git");
-    if target_git.exists() {
-        fs::remove_dir_all(&target_git)
-            .map_err(|e| format!("clean(`{}`) failed: {e}", target_git.display()))?;
-    }
-    fs::rename(&extracted_git, &target_git).map_err(|e| {
-        format!(
-            "rename(`{}` -> `{}`) failed: {e}",
-            extracted_git.display(),
-            target_git.display()
-        )
-    })?;
-
-    let ucrt_bin = target_git.join("ucrt64").join("bin");
+    let ucrt_bin = extracted_git.join("ucrt64").join("bin");
     let busybox = ucrt_bin.join("busybox.exe");
     if !busybox.is_file() {
+        let _ = fs::remove_dir_all(&staging_root);
         return Err("MinGit busybox archive missing ucrt64\\bin\\busybox.exe".to_string());
     }
     let sh = ucrt_bin.join("sh.exe");
@@ -242,11 +218,13 @@ pub(crate) fn install_mingit_core(dist_root: &Path, archive: &Path) -> Result<()
         .map_err(|e| format!("copy(busybox.exe -> sh.exe) failed: {e}"))?;
     let (h_busybox, h_sh) = (sha256_file(&busybox)?, sha256_file(&sh)?);
     if h_busybox != h_sh {
+        let _ = fs::remove_dir_all(&staging_root);
         return Err(format!(
             "sh.exe SHA-256 `{h_sh}` differs from busybox.exe `{h_busybox}`"
         ));
     }
-    Ok(())
+
+    replace_dir(&extracted_git, &tools_dir.join("git"))
 }
 
 fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
@@ -380,10 +358,9 @@ pub(crate) fn install_node(
 /// Verify, extract and patch the reh-web tree into `tools\reh\` (H11). Fails closed: the tree is
 /// only moved into place after every pinned patch and the three `pre\` pins verified.
 pub(crate) fn install_reh(dist_root: &Path, archive: &Path) -> Result<(), String> {
-    verify_sha256(archive, REH_ASSET.sha256)?;
     let staged = fresh_staging(dist_root, "reh")?;
     let result = (|| -> Result<(), String> {
-        extract_archive(archive, &staged)?;
+        extract_verified(archive, REH_ASSET.sha256, &staged)?;
         if !staged.join("out").join("server-main.js").is_file() {
             return Err("reh-web archive missing out\\server-main.js".to_string());
         }
@@ -406,11 +383,10 @@ pub(crate) fn install_reh(dist_root: &Path, archive: &Path) -> Result<(), String
 /// Extract only `build\native\x64\WebView2Loader.dll` and its licence from the NuGet package to
 /// `tools\webview2\` (H15). The window side needs no sandbox grant (inherited RX is harmless).
 pub(crate) fn install_webview2_loader(dist_root: &Path, nupkg: &Path) -> Result<(), String> {
-    verify_sha256(nupkg, WEBVIEW2_ASSET.sha256)?;
     let pkg_stage = fresh_staging(dist_root, "webview2_pkg")?;
     let out_stage = fresh_staging(dist_root, "webview2")?;
     let result = (|| -> Result<(), String> {
-        extract_archive(nupkg, &pkg_stage)?;
+        extract_verified(nupkg, WEBVIEW2_ASSET.sha256, &pkg_stage)?;
         let native = pkg_stage.join("build").join("native").join("x64");
         let dll = native.join("WebView2Loader.dll");
         verify_sha256(&dll, WEBVIEW2_LOADER_SHA256)?;

@@ -40,7 +40,17 @@ fn main() {
     }
 
     println!("cargo:rustc-env=CODE_SBX_COMMIT={}", commit_id(&manifest_dir));
-    println!("cargo:rerun-if-changed={}", manifest_dir.join(".git").join("HEAD").display());
+    let git = manifest_dir.join(".git");
+    println!("cargo:rerun-if-changed={}", git.join("HEAD").display());
+    // on a branch HEAD itself never changes, so also watch the ref it points to and packed-refs
+    if let Ok(head) = std::fs::read_to_string(git.join("HEAD")) {
+        if let Some(r) = head.trim().strip_prefix("ref: ") {
+            println!("cargo:rerun-if-changed={}", git.join(r).display());
+        }
+    }
+    if git.join("packed-refs").exists() {
+        println!("cargo:rerun-if-changed={}", git.join("packed-refs").display());
+    }
 
     link_bin_with_lld(&out_dir);
 }

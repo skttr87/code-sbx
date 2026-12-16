@@ -110,6 +110,17 @@ pub fn project_tmp(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp").join(name)
 }
 
+/// The debug `code-sbx.exe` the host tests spawn (CARGO_BIN_EXE_* exists only for integration tests).
+pub fn debug_exe() -> PathBuf {
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("debug").join("code-sbx.exe");
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified());
+    let bin_t = mtime(&bin).unwrap_or_else(|_| panic!("run cargo build first; `{}` is missing", bin.display()));
+    let me = std::env::current_exe().expect("current_exe");
+    if mtime(&me).is_ok_and(|t| bin_t < t) {
+        panic!("run cargo build first; target\\debug\\code-sbx.exe is stale (older than this test binary)");
+    }
+    bin
+}
 use crate::acl::stamp_dist_acls;
 use crate::appcontainer::ensure_appcontainer_profile;
 use crate::config::SandboxConfig;
@@ -337,8 +348,7 @@ fn host_powershell_cache_stays_out_of_the_project_and_tasklist_is_measured() {
     let before = st.snapshot().unwrap();
     let mut opts = SessionOptions::new(&dist);
     opts.accept_host_changes = true;
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     opts.probe_exe = Some(bin);
     let s = Session::start(&opts).expect("session");
     let ps = Path::new(PS);
@@ -403,8 +413,7 @@ fn host_git_discovery_stops_at_the_workspace_root() {
         .map(|d| d.join(MINGIT_ASSET.filename))
         .find(|p| p.is_file())
         .expect("cached MinGit archive");
-    let bin = root.join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     let st = Station::open_session().unwrap();
     let before = st.snapshot().unwrap();
 
@@ -527,8 +536,7 @@ fn host_claude_powershell_wrapper_spawned_like_claude_does() {
     let dist = top.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     crate::setup::install_node(&dist, &node, &lic).expect("install node");
-    let bin = root.join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     let st = Station::open_session().unwrap();
     let before = st.snapshot().unwrap();
     let mut opts = SessionOptions::new(&dist);
@@ -573,8 +581,7 @@ fn host_step6_measure() {
     let _tmp = TmpGuard(top.clone());
     let dist = top.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
-    let bin = root.join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     let st = Station::open_session().unwrap();
     let before = st.snapshot().unwrap();
     let mut opts = SessionOptions::new(&dist);
@@ -669,8 +676,7 @@ fn host_git_bare_name_uses_the_real_binary() {
     let _tmp = TmpGuard(top.clone());
     let dist = top.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
-    let bin = root.join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     let st = Station::open_session().unwrap();
     let before = st.snapshot().unwrap();
     let mut opts = SessionOptions::new(&dist);
@@ -809,8 +815,7 @@ fn host_python_multiprocessing_and_https_in_a_session() {
     let _tmp = TmpGuard(top.clone());
     let dist = top.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
-    let bin = root.join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     // the tools before the session, so the session env sees the CA file (grants first: the installs inherit them)
     let (ac, _) = ensure_appcontainer_profile().unwrap();
     stamp_dist_acls(&dist, &ac).unwrap();
@@ -1032,8 +1037,7 @@ fn s36_start(name: &str) -> (TmpGuard, PathBuf, crate::session::Session) {
     let guard = TmpGuard(top.clone());
     let dist = top.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
-    let bin = root.join("target").join("debug").join("code-sbx.exe");
-    assert!(bin.is_file(), "build the bin first (cargo build)");
+    let bin = debug_exe();
     let (ac, _) = ensure_appcontainer_profile().unwrap();
     stamp_dist_acls(&dist, &ac).unwrap();
     crate::setup::install_python(&dist, &py_tar).unwrap();
