@@ -123,7 +123,7 @@ mod tests {
 
     /// Test script: the child ends with the exit code it was given once its stdin reaches EOF.
     const HOST_JS: &str = r#"
-const cp = require('child_process');
+const cp = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
 const kid = "process.stdin.on('end',()=>process.exit(+process.argv[1]));process.stdin.resume();";
 const args = (n) => ['-e', kid, String(n)];
 const out = { patched: cp.ChildProcess.prototype.spawn.name === 'codesbxSpawn', syncPatched: process.binding('spawn_sync').spawn.name === 'codesbxSpawnSync' };
@@ -143,6 +143,35 @@ const run = (stdio, n) => new Promise((res) => {
   out.s2 = { status: s2.status, stdout: String(s2.stdout), stderr: s2.stderr };
   out.e1 = cp.execFileSync(process.execPath, args(0), { stdio: 'ignore' });
   try { cp.execSync('"' + process.execPath + '" -e "process.exit(3)"', { stdio: 'ignore' }); out.e2 = 'no throw'; } catch (e) { out.e2 = e.status; }
+  // a: 5 MiB of ignored stderr with a small maxBuffer does not fail the spawn
+  const ca = cp.spawnSync(process.execPath, ['-e', 'const b=Buffer.alloc(65536,65);for(let i=0;i<80;i++)process.stderr.write(b);process.stdout.write("ok")'], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536 });
+  out.ca = { status: ca.status, error: ca.error ? String(ca.error.code) : null, stdout: String(ca.stdout) };
+  // b: 20 MiB of ignored output does not grow the parent
+  const big = 'for(let i=0;i<20;i++)process.stdout.write(Buffer.alloc(1048576,65))';
+  const rss0 = process.memoryUsage().rss;
+  const cb1 = cp.spawnSync(process.execPath, ['-e', big], { stdio: 'ignore' });
+  let cb2 = 'ok';
+  try { cp.execSync('"' + process.execPath + '" -e "' + big + '"', { stdio: 'ignore' }); } catch (e) { cb2 = 'threw ' + e.status; }
+  out.cb = { status: cb1.status, exec: cb2, small: (process.memoryUsage().rss - rss0) < 10 * 1048576 };
+  // c: a detached child with ignored stdio outlives the parent and keeps writing
+  const marker = path.join(os.tmpdir(), 'codesbx-nulfb-marker-' + process.pid);
+  try { fs.unlinkSync(marker); } catch (e) {}
+  const dk = 'let n=0;const t=setInterval(()=>{process.stdout.write("x\\n");if(++n>=20){clearInterval(t);require("fs").writeFileSync(process.argv[1],"done")}},100);';
+  const dc = cp.spawn(process.execPath, ['-e', dk, marker], { detached: true, stdio: 'ignore' });
+  dc.unref();
+  out.marker = marker;
+  out.pid = process.pid;
+  // d: ignore at fd 3 and above
+  out.d = await run(['ignore', 'ignore', 'ignore', 'ignore'], 5);
+  // f: the caller's options and stdio array are not touched
+  const arr = ['ignore', 'pipe', 'ignore', 'ignore'];
+  const opts = { stdio: arr };
+  const before = JSON.stringify(opts);
+  out.f = await new Promise((res) => {
+    const c = cp.spawn(process.execPath, args(4), opts);
+    c.stdout.resume();
+    c.on('close', (code) => res({ code, same: JSON.stringify(opts) === before && opts.stdio === arr && arr.length === 4 && arr[1] === 'pipe' }));
+  });
   console.log('RESULT ' + JSON.stringify(out));
 })();
 "#;
@@ -192,9 +221,31 @@ const run = (stdio, n) => new Promise((res) => {
             r#""s2":{"status":0,"stdout":"hi","stderr":null}"#,
             r#""e1":null"#,
             r#""e2":3"#,
+            r#""ca":{"status":0,"error":null,"stdout":"ok"}"#,
+            r#""cb":{"status":0,"exec":"ok","small":true}"#,
+            r#""d":{"stdin":true,"stdout":true,"stderr":true,"stdio":[true,true,true,true],"code":5}"#,
+            r#""f":{"code":4,"same":true}"#,
         ] {
             assert!(s.contains(needle), "missing {needle} in {s}");
         }
+        // c: the detached child (stdout ignored) outlived the parent and wrote its marker
+        let v = |key: &str| {
+            let i = s.find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
+            s[i..].trim_start_matches('"').split(['"', ',', '}']).next().unwrap().replace("\\\\", "\\")
+        };
+        let marker = PathBuf::from(v("marker"));
+        let pid = v("pid");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(marker.is_file(), "detached child did not finish (EPIPE?): {s}");
+        let _ = std::fs::remove_file(&marker);
+        // e: no sink files of that parent are left (children are done)
+        let prefix = format!("codesbx-sink-{pid}-");
+        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .collect();
+        assert!(left.is_empty(), "sink files left: {left:?}");
         // not forced (NUL opens on this host): nothing patched
         let (_, text) = run_host_js(&node, false, &script);
         if nul_accessible() {
