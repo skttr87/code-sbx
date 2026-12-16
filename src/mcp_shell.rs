@@ -442,7 +442,9 @@ fn build_command(kind: Kind, command: &str, cwd: &str) -> Result<Command, String
         }
     }
     c.current_dir(cwd)
-        .stdin(Stdio::null())
+        // not Stdio::null(): NUL can be closed to AppContainers (knowledge.md "NUL device");
+        // the pipe is closed right after spawn instead
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
@@ -568,6 +570,7 @@ pub fn run_command(kind: Kind, command: &str, cwd: &str, timeout: Duration) -> E
             return res;
         }
     };
+    drop(child.stdin.take());
     let (out_buf, err_buf) = (Arc::new(Mutex::new(Capped::default())), Arc::new(Mutex::new(Capped::default())));
     let (out_done, err_done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     match child.stdout.take() {
