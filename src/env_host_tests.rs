@@ -709,6 +709,10 @@ $o = git -C X:\i1 commit -q --allow-empty -m x 2>&1; Chk 'default identity commi
 $o = git -C X:\i1 log -1 --format='%an <%ae>|%cn <%ce>' 2>&1; Chk 'default author is user <user@code-sbx>' ("$o".Trim() -eq 'user <user@code-sbx>|user <user@code-sbx>') $o
 New-Item -ItemType Directory -Force X:\i0 | Out-Null
 $o = git init X:\i0 2>&1 | Out-String; Chk 'git init prints no hint' (($o -notmatch 'hint:') -and ($o -match 'Initialized')) $o
+$o = git var GIT_PAGER 2>&1; Chk 'default pager is cat' ("$o".Trim() -eq 'cat') $o
+git config --global core.pager more 2>&1 | Out-Null
+$o = git var GIT_PAGER 2>&1; Chk 'own core.pager wins' ("$o".Trim() -eq 'more') $o
+git config --global --unset core.pager 2>&1 | Out-Null
 git config --global user.name me 2>&1 | Out-Null
 New-Item -ItemType Directory -Force X:\i2 | Out-Null
 git init -q X:\i2 2>&1 | Out-Null
@@ -759,6 +763,8 @@ fn host_git_default_identity_and_user_override() {
     assert!(o.contains("CHK PASS default author is user <user@code-sbx>"), "{o}");
     assert!(o.contains("CHK PASS own name wins"), "{o}");
     assert!(o.contains("CHK PASS git init prints no hint"), "{o}");
+    assert!(o.contains("CHK PASS default pager is cat"), "{o}");
+    assert!(o.contains("CHK PASS own core.pager wins"), "{o}");
 }
 
 /// M011 Step 2b items 6b/6c, run inside the sandbox (base Python and a venv): multiprocessing works with the

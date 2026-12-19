@@ -283,6 +283,8 @@ pub fn build_sandbox_env_map(
     insert_ci(&mut map, "GIT_CONFIG_GLOBAL", &lossy(&sandbox_git_config_path(dist_root)));
     insert_ci(&mut map, "GIT_CONFIG_NOSYSTEM", "1");
     insert_ci(&mut map, "GIT_TERMINAL_PROMPT", "0");
+    // The bundled MinGit has no `less`; git treats PAGER=cat as "no pager". GIT_PAGER and core.pager still win.
+    insert_ci(&mut map, "PAGER", "cat");
     insert_ci(&mut map, "CLAUDE_CODE_USE_POWERSHELL_TOOL", "1");
     // Claude Code (2.1.337) starts its PowerShell commands through `cmd.exe /d /s /c "... > <output file> 2>&1"` with
     // stdin/stdout/stderr = NUL. In the sandbox cmd.exe then ends with 0xC0000005 whatever the command did
@@ -432,6 +434,7 @@ mod tests {
         );
         assert_eq!(get("GIT_CONFIG_NOSYSTEM").as_deref(), Some("1"));
         assert_eq!(get("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        assert_eq!(get("PAGER").as_deref(), Some("cat"));
         assert_eq!(get("CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(), Some("1"));
         assert_eq!(get("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER").as_deref(), Some("1"));
         assert_eq!(get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref(), Some("1"));
