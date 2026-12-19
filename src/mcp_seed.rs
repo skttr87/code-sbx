@@ -99,6 +99,61 @@ pub fn merge_mcp_config(existing: &str, entry: &str) -> Result<Option<String>, S
     Ok((merged != existing).then_some(merged))
 }
 
+/// Value seeded as Claude Code's starting permission mode (Manual). Auto mode cannot edit files inside
+/// the sandbox yet (anthropics/claude-code#106245).
+pub const CLAUDE_START_MODE: &str = "default";
+
+pub fn claude_settings_path(sandbox_home: &Path) -> PathBuf {
+    sandbox_home.join(".claude").join("settings.json")
+}
+
+/// Merge `permissions.defaultMode` into the text of `sandbox-home\.claude\settings.json`, only when it is
+/// not set. `Ok(None)` = nothing to do, `Ok(Some(text))` = new content, `Err(why)` = leave the file alone.
+pub fn merge_claude_start_mode(existing: &str) -> Result<Option<String>, String> {
+    let mode = format_json_string(CLAUDE_START_MODE);
+    if existing.trim().is_empty() {
+        return Ok(Some(format!("{{\n  \"permissions\": {{\n    \"defaultMode\": {mode}\n  }}\n}}\n")));
+    }
+    let old = Json::parse(existing).map_err(|e| format!("not valid JSON ({e})"))?;
+    if !old.is_object() {
+        return Err("the top level is not a JSON object".into());
+    }
+    let merged = match old.get("permissions") {
+        Some(p) if !p.is_object() => return Err("`permissions` is not a JSON object".into()),
+        Some(p) if p.get("defaultMode").is_some() => return Ok(None),
+        Some(_) => {
+            let slice = extract_field_slice(existing, "permissions").ok_or("cannot locate `permissions`")?;
+            let inner = upsert_top_level_key(slice, "defaultMode", &mode)?;
+            upsert_top_level_key(existing, "permissions", &inner)?
+        }
+        None => upsert_top_level_key(existing, "permissions", &format!("{{\n    \"defaultMode\": {mode}\n  }}"))?,
+    };
+    let new = Json::parse(&merged).map_err(|e| format!("merge check failed ({e})"))?;
+    if new.get("permissions").and_then(|p| p.get("defaultMode")).and_then(Json::as_str) != Some(CLAUDE_START_MODE) {
+        return Err("merge check failed (defaultMode is not as written)".into());
+    }
+    let (old_top, new_top) = (member_index(&old), member_index(&new));
+    for (k, v) in &old_top {
+        if *k != "permissions" && new_top.get(k) != Some(v) {
+            return Err(format!("merge check failed (key `{k}` changed)"));
+        }
+    }
+    Ok((merged != existing).then_some(merged))
+}
+
+/// Seed Claude Code's starting permission mode (one line for the console/log, `WARNING ...` for problems).
+pub fn seed_claude_start_mode(sandbox_home: &Path) -> String {
+    let mut out = Vec::new();
+    seed_file(
+        sandbox_home,
+        &claude_settings_path(sandbox_home),
+        "Claude Code start mode (Manual)",
+        merge_claude_start_mode,
+        &mut out,
+    );
+    out.pop().unwrap_or_default()
+}
+
 fn seed_file(
     base: &Path,
     path: &Path,
@@ -153,6 +208,7 @@ pub fn seed_sbx_shell(sandbox_home: &Path, exe: &Path, drive_root: &str, facts: 
         }
         Err(e) => out.push(format!("WARNING agent rules: left untouched, {e}")),
     }
+    out.push(seed_claude_start_mode(sandbox_home));
     out
 }
 
@@ -310,6 +366,66 @@ mod tests {
         let third = seed_sbx_shell(&home, exe, r"X:\", ON);
         assert!(third[0].starts_with("WARNING"), "{third:?}");
         assert_eq!(std::fs::read(&cfg).unwrap(), b"[1,2");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn mode_of(doc: &str) -> Option<String> {
+        parsed(doc).get("permissions")?.get("defaultMode")?.as_str().map(String::from)
+    }
+
+    #[test]
+    fn claude_start_mode_missing_or_blank_file_gets_a_minimal_file() {
+        for existing in ["", " \r\n"] {
+            let out = merge_claude_start_mode(existing).unwrap().expect("written");
+            assert_eq!(mode_of(&out).as_deref(), Some("default"), "{out}");
+        }
+    }
+
+    #[test]
+    fn claude_start_mode_empty_object_and_other_keys() {
+        let out = merge_claude_start_mode("{}").unwrap().unwrap();
+        assert_eq!(mode_of(&out).as_deref(), Some("default"));
+        let existing = "{\n  \"theme\": {\"a\": [1, 2]},\n  \"permissions\": {\n    \"allow\": [\"Bash(ls)\"]\n  },\n  \"z\": null\n}\n";
+        let out = merge_claude_start_mode(existing).unwrap().expect("changed");
+        assert_eq!(mode_of(&out).as_deref(), Some("default"));
+        assert_eq!(parsed(&out).get("theme"), parsed(existing).get("theme"));
+        assert_eq!(parsed(&out).get("z"), Some(&Json::Null));
+        assert_eq!(
+            parsed(&out).get("permissions").unwrap().get("allow"),
+            parsed(existing).get("permissions").unwrap().get("allow")
+        );
+        assert!(out.contains("\"theme\": {\"a\": [1, 2]}"), "formatting kept: {out}");
+        // idempotent
+        assert_eq!(merge_claude_start_mode(&out).unwrap(), None);
+    }
+
+    #[test]
+    fn claude_start_mode_an_existing_value_is_kept() {
+        for v in ["\"acceptEdits\"", "\"auto\"", "\"plan\"", "\"default\"", "null"] {
+            let existing = format!("{{\"permissions\": {{\"defaultMode\": {v}}}}}");
+            assert_eq!(merge_claude_start_mode(&existing).unwrap(), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn claude_start_mode_unexpected_files_are_left_alone() {
+        for bad in ["not json", "[]", "\"x\"", "null", "{\"permissions\": ", "{\"permissions\": []}", "{\"permissions\": \"x\"}"] {
+            assert!(merge_claude_start_mode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn claude_start_mode_seed_writes_once_and_reports_bad_files() {
+        let home = std::env::current_dir().unwrap().join(".tmp").join(format!("mcp-seed-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let p = claude_settings_path(&home);
+        let l1 = seed_claude_start_mode(&home);
+        assert!(l1.contains("written"), "{l1}");
+        assert_eq!(mode_of(&std::fs::read_to_string(&p).unwrap()).as_deref(), Some("default"));
+        assert!(seed_claude_start_mode(&home).contains("already up to date"));
+        std::fs::write(&p, b"[1,2").unwrap();
+        assert!(seed_claude_start_mode(&home).starts_with("WARNING"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"[1,2");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
