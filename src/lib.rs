@@ -2,6 +2,8 @@ pub mod acl;
 pub mod agent_env;
 pub mod appcontainer;
 pub mod boundary;
+#[cfg(test)]
+mod bench_host_tests;
 pub mod bridge;
 pub mod cleanup;
 pub mod clipboard;

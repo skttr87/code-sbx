@@ -1118,6 +1118,20 @@ impl Session {
         )
     }
 
+    /// Benchmark host test: like `run_command_with_env` with the cwd chosen by the caller.
+    #[cfg(test)]
+    pub(crate) fn run_command_in(
+        &self,
+        exe: &Path,
+        cmdline: &str,
+        cwd: &Path,
+        secs: u64,
+        extra: &[(&str, &str)],
+    ) -> Result<(u32, String), String> {
+        let env = self.env_with(extra);
+        run_captured(&self.job, &self.token, &self.ac, &self.lp_desktop, exe, cmdline, cwd, &env, secs, |_| Ok(()))
+    }
+
     /// The session env block plus `extra` variables (an existing name is replaced, case-insensitive).
     fn env_with(&self, extra: &[(&str, &str)]) -> Vec<u16> {
         crate::env_block::with_extra_vars(&self.env_block, extra)
