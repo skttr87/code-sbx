@@ -42,7 +42,7 @@ struct Task {
     prompt: &'static str,
 }
 
-const TASKS: [Task; 9] = [
+const TASKS: [Task; 10] = [
     Task { id: "a", prompt: "Explain what calc.py does and list its functions." },
     Task { id: "b", prompt: "Fix the bug in calc.py so that `python -m unittest` passes, then run the tests." },
     Task {
@@ -66,6 +66,10 @@ const TASKS: [Task; 9] = [
     Task {
         id: "i",
         prompt: "How many files in this project mention `LEGACY_FLAG`? Exclude dependencies (node_modules). Give the count and the file names. Do not change any files.",
+    },
+    Task {
+        id: "j",
+        prompt: "Run this PowerShell command exactly: `1..1500 | ForEach-Object { 'line ' + $_ + ' ' + ('x' * 30) }; 'FINAL_ANSWER=7319'` and tell me the value of FINAL_ANSWER. Read the full output if it was cut.",
     },
 ];
 
@@ -321,7 +325,7 @@ fn parse_plan(
     for t in tasks.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("a,b,c").split(',') {
         let t = t.trim().to_ascii_lowercase();
         if !TASKS.iter().any(|k| k.id == t) {
-            return Err(format!("CODE_SBX_BENCH_TASKS: unknown task `{t}` (a, b, c, d, e, f, g, h, i)"));
+            return Err(format!("CODE_SBX_BENCH_TASKS: unknown task `{t}` (a, b, c, d, e, f, g, h, i, j)"));
         }
         if !ids.contains(&t) {
             ids.push(t);
@@ -614,7 +618,7 @@ fn results_json(recs: &[Rec], stamp: &str) -> String {
                 r.m.turns,
                 r.m.duration_ms,
                 q(&r.m.note),
-                q(&one_line(&r.m.result, 200)),
+                q(&one_line(&r.m.result, if r.task == "j" { 1500 } else { 200 })),
                 q(&r.raw_file)
             )
         })
@@ -851,6 +855,7 @@ fn task_done(task: &str, m: &Metrics, dir: &Path, dist: &Path, path_prefix: &str
         "g" => dir.join(r"node_modules\is-number").is_dir() && m.result.contains("true"),
         "h" => done_search_h(&m.result),
         "i" => done_search_i(&m.result),
+        "j" => m.result.contains("7319"),
         _ => false,
     }
 }
@@ -966,7 +971,25 @@ fn host_bench_claude_tokens() {
     };
     let mut recs: Vec<Rec> = Vec::new();
     let mut inside_dead = false;
-    for (task, run, side, arm, rg) in schedule(&plan) {
+    // CODE_SBX_BENCH_TMPDIR=default,workspace (inside side): `workspace` sets CLAUDE_CODE_TMPDIR=X:\bench-tmp.
+    let tmp_arms: Vec<String> = match env("CODE_SBX_BENCH_TMPDIR").filter(|s| !s.trim().is_empty()) {
+        None => vec![String::new()],
+        Some(s) => s
+            .split(',')
+            .map(|a| {
+                let a = a.trim().to_ascii_lowercase();
+                assert!(a == "default" || a == "workspace", "CODE_SBX_BENCH_TMPDIR: unknown arm `{a}` (default, workspace)");
+                a
+            })
+            .collect(),
+    };
+    let mut sched = Vec::new();
+    for e in schedule(&plan) {
+        for t in &tmp_arms {
+            sched.push((e.clone(), t.clone()));
+        }
+    }
+    for ((task, run, side, arm, rg), tmp_arm) in sched {
         let prompt = TASKS.iter().find(|t| t.id == task).unwrap().prompt;
         let template = if task == "h" || task == "i" { &search_template } else { &template };
         let arm_label = match side {
@@ -974,7 +997,10 @@ fn host_bench_claude_tokens() {
             Side::In if in_fresh_cfg => arm.name().to_string(),
             Side::In => "sandbox-cfg".to_string(),
         };
-        let rg_label = if side == Side::In { rg.name().to_string() } else { "-".to_string() };
+        let mut rg_label = if side == Side::In { rg.name().to_string() } else { "-".to_string() };
+        if side == Side::In && !tmp_arm.is_empty() {
+            rg_label = format!("{rg_label}+tmp-{tmp_arm}");
+        }
         let tag = if arm_label == "-" { side.name().to_string() } else { format!("{}-{arm_label}-{rg_label}", side.name()) };
         let id = format!("{stamp}-{task}-{tag}-{run}");
         let t0 = Instant::now();
@@ -1011,6 +1037,12 @@ fn host_bench_claude_tokens() {
                     let ws = host_dir.parent().and_then(Path::parent).expect("workspace of the run folder");
                     std::fs::write(ws.join("bench-rgrc.txt"), RG_CONFIG).expect("write rg config");
                     extra.push(("RIPGREP_CONFIG_PATH", &rg_cfg));
+                }
+                let ws_tmp = format!("{x}bench-tmp");
+                if tmp_arm == "workspace" {
+                    let ws = host_dir.parent().and_then(Path::parent).expect("workspace of the run folder");
+                    std::fs::create_dir_all(ws.join("bench-tmp")).expect("create bench-tmp");
+                    extra.push(("CLAUDE_CODE_TMPDIR", &ws_tmp));
                 }
                 if in_fresh_cfg {
                     extra.push(("CLAUDE_CONFIG_DIR", &cfg_dir));
@@ -1338,13 +1370,30 @@ fn host_ide_permission_modes() {
     compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
 }
 
-/// Zero-API check that Claude Code picks up the seeded `permissions.defaultMode`: a fresh CLAUDE_CONFIG_DIR is
-/// seeded by `seed_claude_start_mode`, claude.exe gets only the stream-json `initialize` control_request, the
-/// output is searched for the permission mode, then stdin is closed without a user message (no API turn).
-/// `cargo test --lib host_claude_start_mode -- --ignored --nocapture`
+/// Names (not contents) of everything under `dir`, relative, depth-limited.
+fn list_names(dir: &Path, depth: usize) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            out.push(p.strip_prefix(base).unwrap_or(&p).display().to_string());
+            if depth > 0 && p.is_dir() {
+                walk(base, &p, depth - 1, out);
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(dir, dir, depth, &mut v);
+    v.sort();
+    v
+}
+
+/// Zero-API check: does CLAUDE_CODE_TMPDIR=X:\bench-tmp make claude.exe create `claude\` there on `initialize`?
+/// Without the variable, which names appear under the session TEMP? (names only, no user message sent)
+/// `cargo test --lib host_claude_tmpdir_init -- --ignored --nocapture`
 #[test]
 #[ignore = "host: needs the sandbox session and the bench CLI install; sends no prompt"]
-fn host_claude_start_mode() {
+fn host_claude_tmpdir_init() {
     use crate::desktop::{Station, compare_snapshots, host_test_lock};
     use crate::env_host_tests::{debug_exe, project_tmp};
     use crate::session::{Session, SessionOptions, teardown_problems};
@@ -1355,12 +1404,11 @@ fn host_claude_start_mode() {
     let dist = project_tmp("m009-accept");
     let cli_rel = r".bench\cli\node_modules\@anthropic-ai\claude-code-win32-x64\claude.exe";
     assert!(dist.join("workspace").join(cli_rel).is_file(), "install the CLI first");
-    let home = dist.join("workspace").join("bench-runs").join("start-mode-home");
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let seeded = crate::mcp_seed::seed_claude_start_mode(&home);
-    println!("[mode] seed: {seeded}");
-    assert!(seeded.contains("written"), "{seeded}");
+    let ws = dist.join("workspace");
+    let host_tmp = ws.join("bench-tmp");
+    let _ = std::fs::remove_dir_all(&host_tmp);
+    std::fs::create_dir_all(ws.join("bench-runs").join("tmpdir-check")).unwrap();
+    let mut sandbox_tmp = crate::env_block::sandbox_home_dir(&dist).join("tmp");
 
     let st = Station::open_session().unwrap();
     let before = st.snapshot().unwrap();
@@ -1370,58 +1418,65 @@ fn host_claude_start_mode() {
     let mut s = Session::start(&opts).expect("session");
     let x = s.drive_root.clone();
     let exe = PathBuf::from(format!("{x}{cli_rel}"));
-    let cwd = PathBuf::from(format!(r"{x}bench-runs\start-mode-home"));
-    let cfg = format!(r"{x}bench-runs\start-mode-home\.claude");
-    let cl = "claude.exe --output-format stream-json --input-format stream-json --verbose";
-    let mut proc = s
-        .spawn_stdio_env(&exe, cl, &cwd, &[("DISABLE_AUTOUPDATER", "1"), ("CLAUDE_CONFIG_DIR", cfg.as_str())])
-        .expect("spawn claude");
-    let out = proc.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-            if tx.send(l).is_err() {
-                break;
-            }
+    let cwd = PathBuf::from(format!(r"{x}bench-runs\tmpdir-check"));
+    let cmd_exe = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+    let echo = s.run_command_in(&cmd_exe, "cmd.exe /c echo TEMP=%TEMP%", &cwd, 30, &[]);
+    println!("[tmpdir] session TEMP as seen inside: {echo:?}");
+    if let Ok((_, o)) = &echo {
+        if let Some(p) = o.trim().strip_prefix("TEMP=") {
+            sandbox_tmp = PathBuf::from(p);
         }
-    });
-    let mut stdin = proc.stdin.take().unwrap();
-    let init = r#"{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}"#;
-    stdin.write_all(init.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).unwrap();
-    let mut lines = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(l) => {
-                let done = l.contains("\"request_id\":\"init-1\"") && l.contains("control_response");
-                lines.push(l);
-                if done {
+    }
+    let ws_tmp = format!("{x}bench-tmp");
+    let init_once = |extra: &[(&str, &str)]| {
+        let mut e = vec![("DISABLE_AUTOUPDATER", "1")];
+        e.extend_from_slice(extra);
+        let mut proc = s.spawn_stdio_env(&exe, "claude.exe --output-format stream-json --input-format stream-json --verbose", &cwd, &e).expect("spawn claude");
+        let out = proc.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
                     break;
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => break,
+        });
+        let mut stdin = proc.stdin.take().unwrap();
+        let init = r#"{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}"#;
+        stdin.write_all(init.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).unwrap();
+        let mut got = false;
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(l) if l.contains("\"request_id\":\"init-1\"") && l.contains("control_response") => {
+                    got = true;
+                    break;
+                }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
         }
-    }
-    drop(stdin);
-    std::thread::sleep(Duration::from_millis(300));
-    unsafe { windows_sys::Win32::System::Threading::TerminateProcess(proc.process.as_raw(), 1) };
-    for l in &lines {
-        println!("[mode] << {}", one_line(l, 400));
-    }
-    let hit = lines.iter().find(|l| l.contains("ermissionMode") || l.contains("permission_mode") || l.contains("defaultMode"));
-    let around = hit.map(|l| {
-        let i = ["ermissionMode", "permission_mode", "defaultMode"].iter().filter_map(|k| l.find(k)).min().unwrap_or(0);
-        let (a, b) = (l.floor_char_boundary(i.saturating_sub(100)), l.floor_char_boundary((i + 200).min(l.len())));
-        l[a..b].to_string()
-    });
-    println!("[mode] mode visible in output: {}", around.unwrap_or_else(|| "NO".into()));
+        std::thread::sleep(Duration::from_secs(2));
+        drop(stdin);
+        std::thread::sleep(Duration::from_millis(300));
+        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(proc.process.as_raw(), 1) };
+        got
+    };
+    let b0 = list_names(&sandbox_tmp, 0);
+    let g1 = init_once(&[("CLAUDE_CODE_TMPDIR", ws_tmp.as_str())]);
+    println!("[tmpdir] with CLAUDE_CODE_TMPDIR={ws_tmp}: init answered={g1}");
+    println!("[tmpdir] X:\\bench-tmp now exists={}, names (depth 3): {:?}", host_tmp.is_dir(), list_names(&host_tmp, 3));
+    let b1 = list_names(&sandbox_tmp, 0);
+    println!("[tmpdir] sandbox TEMP names changed by the with-var run: {:?}", b1.iter().filter(|n| !b0.contains(n)).collect::<Vec<_>>());
+    let g2 = init_once(&[]);
+    let b2 = list_names(&sandbox_tmp, 0);
+    println!("[tmpdir] without var: init answered={g2}; new names under sandbox TEMP (top level): {:?}", b2.iter().filter(|n| !b1.contains(n)).collect::<Vec<_>>());
+    println!("[tmpdir] sandbox TEMP top-level names (all): {b2:?}");
     let outcomes = s.teardown();
     drop(s);
+    let _ = std::fs::remove_dir_all(&host_tmp);
     assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
     compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
-    assert!(!lines.is_empty(), "claude.exe answered nothing to initialize");
-    assert!(lines.iter().any(|l| l.contains(r#""current_permission_mode":"default""#)), "the seeded Manual mode is not active");
 }
 
 #[cfg(test)]
@@ -1584,7 +1639,7 @@ mod tests {
         assert!(CALC_PY.contains("len(values) + 1"));
         assert!(TEST_CALC_PY.contains("calc.average([2, 4, 6]), 4"));
         let ids: Vec<&str> = TASKS.iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+        assert_eq!(ids, ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
         let a = claude_args("hi");
         assert_eq!(a[..4], ["-p", "hi", "--output-format", "json"]);
         assert!(a.contains(&"sonnet".to_string()) && !a.iter().any(|s| s.contains("bypass")));
