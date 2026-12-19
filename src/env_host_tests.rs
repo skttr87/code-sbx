@@ -699,6 +699,65 @@ fn host_git_bare_name_uses_the_real_binary() {
     assert!(o.contains("CHK PASS bare git is the real binary"), "{o}");
 }
 
+const GIT_IDENTITY_CHECK_PS1: &str = r##"
+$ErrorActionPreference = 'Continue'
+$bad = 0
+function Chk([string]$n, [bool]$ok, $d) { if (-not $ok) { $script:bad++ }; "CHK {0} {1}: {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $n, ("$d" -replace "[\r\n]+", ' / ') }
+New-Item -ItemType Directory -Force X:\i1 | Out-Null
+git init -q X:\i1 2>&1 | Out-Null
+$o = git -C X:\i1 commit -q --allow-empty -m x 2>&1; Chk 'default identity commit' ($LASTEXITCODE -eq 0) $o
+$o = git -C X:\i1 log -1 --format='%an <%ae>|%cn <%ce>' 2>&1; Chk 'default author is user <user@code-sbx>' ("$o".Trim() -eq 'user <user@code-sbx>|user <user@code-sbx>') $o
+git config --global user.name me 2>&1 | Out-Null
+New-Item -ItemType Directory -Force X:\i2 | Out-Null
+git init -q X:\i2 2>&1 | Out-Null
+$o = git -C X:\i2 commit -q --allow-empty -m x 2>&1; Chk 'own identity commit' ($LASTEXITCODE -eq 0) $o
+$o = git -C X:\i2 log -1 --format='%an <%ae>' 2>&1; Chk 'own name wins, default email stays' ("$o".Trim() -eq 'me <user@code-sbx>') $o
+"BAD=$bad"
+"##;
+
+/// A first commit inside the sandbox gets the default author `user <user@code-sbx>`; a name set with
+/// `git config --global` wins.
+#[test]
+#[ignore = "host: git default identity"]
+fn host_git_default_identity_and_user_override() {
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git_zip = [root.join(".tmp").join("s24").join("dl"), root.join(".tmp").join("m005-cache")]
+        .into_iter()
+        .map(|d| d.join(MINGIT_ASSET.filename))
+        .find(|p| p.is_file())
+        .expect("cached MinGit archive");
+    let top = project_tmp("git-identity");
+    let _ = std::fs::remove_dir_all(&top);
+    let _tmp = TmpGuard(top.clone());
+    let dist = top.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let bin = debug_exe();
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(bin);
+    let mut s = Session::start(&opts).expect("session");
+    crate::setup::install_mingit_core(&dist, &git_zip).expect("install git");
+    let ws = dist.join("workspace");
+    std::fs::write(ws.join("gitident.ps1"), GIT_IDENTITY_CHECK_PS1).unwrap();
+    let x = s.drive_root.clone();
+    let cl = format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {x}gitident.ps1");
+    let r = s.run_command(Path::new(PS), &cl, 180);
+    let outcomes = s.teardown();
+    let (c, o) = r.expect("run check");
+    println!("exit {c}\n{o}");
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("BAD=0") && !o.contains("CHK FAIL"), "{o}");
+    assert!(o.contains("CHK PASS default author is user <user@code-sbx>"), "{o}");
+    assert!(o.contains("CHK PASS own name wins"), "{o}");
+}
+
 /// M011 Step 2b items 6b/6c, run inside the sandbox (base Python and a venv): multiprocessing works with the
 /// product sitecustomize (Pool, Manager, ProcessPoolExecutor, `compileall -j 0`), and https works with the
 /// stdlib (urllib, http.client) through SSL_CERT_FILE.

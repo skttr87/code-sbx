@@ -75,13 +75,65 @@ pub fn sandbox_git_config_path(dist_root: &Path) -> PathBuf {
 /// own global or repository setting still wins. `http.sslBackend = schannel` (the MinGit default backend,
 /// measured) is needed too: git applies schannelCheckRevoke only when a backend is named, and the
 /// system config that names it is dropped by GIT_CONFIG_NOSYSTEM (measured: without it the key has no effect).
+///
+/// `[user]` is a default commit identity so a first commit does not fail with "Author identity unknown".
+/// It lives in this global file because GIT_CONFIG_GLOBAL replaces both `~/.gitconfig` and the XDG file
+/// (no lower file layer is read) and GIT_CONFIG_NOSYSTEM drops the system file. A user's `git config --global`
+/// edits this same file and replaces the values; a repository's `.git/config` and `GIT_AUTHOR_*` beat it.
+/// An existing file only gets a missing name/email added ([`with_default_identity`]), never a replaced one.
 pub const SANDBOX_GIT_CONFIG: &str =
-    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n";
+    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n[user]\n\tname = user\n\temail = user@code-sbx\n";
+
+/// Default commit identity (see [`SANDBOX_GIT_CONFIG`]).
+pub const DEFAULT_GIT_NAME: &str = "user";
+pub const DEFAULT_GIT_EMAIL: &str = "user@code-sbx";
 
 /// The contents earlier versions wrote. A config that still equals one byte for byte was never edited
-/// and is upgraded to [`SANDBOX_GIT_CONFIG`]; any other content is left alone.
+/// and is upgraded to [`SANDBOX_GIT_CONFIG`]; any other content only gets the identity merged in.
 const SANDBOX_GIT_CONFIG_V1: &str = "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n";
 const SANDBOX_GIT_CONFIG_V2: &str = "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n";
+const SANDBOX_GIT_CONFIG_V3: &str =
+    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n";
+
+/// `existing` with the default identity added where the user has none: a missing `user.name` and/or
+/// `user.email` gets the default, a present one (any value, also empty) is never touched. `None` when
+/// nothing needs to be added. Only plain `[user]` sections are looked at (case-insensitive).
+pub fn with_default_identity(existing: &str) -> Option<String> {
+    let (mut in_user, mut has_name, mut has_email) = (false, false, false);
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            let head = t.split(']').next().unwrap_or("").trim_start_matches('[').trim();
+            in_user = head.eq_ignore_ascii_case("user");
+            // `[user] name = x` on one line
+            if in_user {
+                let rest = t.split_once(']').map_or("", |x| x.1.trim());
+                let key = rest.split(['=', ' ', '\t']).next().unwrap_or("");
+                has_name |= key.eq_ignore_ascii_case("name");
+                has_email |= key.eq_ignore_ascii_case("email");
+            }
+        } else if in_user {
+            let key = t.split(['=', ' ', '\t']).next().unwrap_or("");
+            has_name |= key.eq_ignore_ascii_case("name");
+            has_email |= key.eq_ignore_ascii_case("email");
+        }
+    }
+    if has_name && has_email {
+        return None;
+    }
+    let mut out = existing.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("[user]\n");
+    if !has_name {
+        out.push_str(&format!("\tname = {DEFAULT_GIT_NAME}\n"));
+    }
+    if !has_email {
+        out.push_str(&format!("\temail = {DEFAULT_GIT_EMAIL}\n"));
+    }
+    Some(out)
+}
 
 /// curl's per-user config (curl reads `%HOME%\.curlrc`; HOME is the sandbox home). Same reason as the git
 /// setting: System32 curl.exe uses schannel and its revocation check ignores the proxy.
@@ -116,10 +168,16 @@ pub fn prepare_sandbox_home(dist_root: &Path) -> Result<(), String> {
     // only a missing file is created (an existing one, even a link, is never rewritten here)
     // ... or an older product-written version is brought up to date
     let missing = fs::symlink_metadata(&cfg).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    if missing
-        || matches!(crate::safefs::read_capped(&home, &cfg), Ok(Some(old)) if { let o = old.replace("\r\n", "\n"); o == SANDBOX_GIT_CONFIG_V1 || o == SANDBOX_GIT_CONFIG_V2 })
-    {
+    if missing {
         judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
+    } else if let Ok(Some(old)) = crate::safefs::read_capped(&home, &cfg) {
+        let o = old.replace("\r\n", "\n");
+        if o == SANDBOX_GIT_CONFIG_V1 || o == SANDBOX_GIT_CONFIG_V2 || o == SANDBOX_GIT_CONFIG_V3 {
+            judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
+        } else if let Some(merged) = with_default_identity(&old) {
+            // an edited file keeps everything; only a missing name/email is added
+            judge(&cfg, crate::safefs::write_atomic(&home, &cfg, &merged))?;
+        }
     }
     let rc = sandbox_curlrc_path(dist_root);
     if fs::symlink_metadata(&rc).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
@@ -510,6 +568,51 @@ mod tests {
         fs::write(&cfg, "[user]\n\tname = Kept\n").unwrap();
         prepare_sandbox_home(&dist).unwrap();
         assert!(fs::read_to_string(&cfg).unwrap().contains("Kept"));
+        let _ = fs::remove_dir_all(&dist);
+    }
+
+    #[test]
+    fn default_identity_is_added_only_where_missing() {
+        assert!(SANDBOX_GIT_CONFIG.ends_with("[user]\n\tname = user\n\temail = user@code-sbx\n"));
+        assert_eq!(with_default_identity(SANDBOX_GIT_CONFIG), None);
+        // nothing there: both added, newline fixed
+        assert_eq!(with_default_identity("[core]\n\tx = 1").unwrap(), "[core]\n\tx = 1\n[user]\n\tname = user\n\temail = user@code-sbx\n");
+        assert_eq!(with_default_identity("").unwrap(), "[user]\n\tname = user\n\temail = user@code-sbx\n");
+        // a user's value (any case, spacing, empty) is never replaced; only the missing one is added
+        let only_name = with_default_identity("[user]\n\tname = Mine\n").unwrap();
+        assert!(only_name.contains("name = Mine") && !only_name.contains("name = user") && only_name.contains("email = user@code-sbx"), "{only_name}");
+        let only_email = with_default_identity("[USER]\r\n\tEmail=me@x\r\n").unwrap();
+        assert!(only_email.contains("Email=me@x") && only_email.contains("name = user") && !only_email.contains("email = user@"), "{only_email}");
+        assert_eq!(with_default_identity("[user]\n\tname =\n\temail = a@b\n"), None);
+        assert_eq!(with_default_identity("[user]\n\tname = a\n[core]\n\tx=1\n[user]\n\temail = a@b\n"), None);
+        // keys of other sections do not count
+        assert!(with_default_identity("[alias]\n\tname = x\n\temail = y\n").is_some());
+        assert!(with_default_identity("[user \"sub\"]\n\tname = x\n\temail = y\n").is_some());
+        // a one-line section form
+        assert_eq!(with_default_identity("[user] name = a\n[user]\n\temail = a@b\n"), None);
+    }
+
+    #[test]
+    fn existing_git_config_gets_only_a_missing_identity() {
+        let dist = temp_dir("sbx-ident");
+        prepare_sandbox_home(&dist).unwrap();
+        let cfg = sandbox_git_config_path(&dist);
+        assert!(fs::read_to_string(&cfg).unwrap().contains("email = user@code-sbx"));
+        // an unedited V3 file is upgraded; an edited file without identity gets it appended once
+        fs::write(&cfg, SANDBOX_GIT_CONFIG_V3).unwrap();
+        prepare_sandbox_home(&dist).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), SANDBOX_GIT_CONFIG);
+        fs::write(&cfg, "[core]\n\teditor = vim\n").unwrap();
+        prepare_sandbox_home(&dist).unwrap();
+        let once = fs::read_to_string(&cfg).unwrap();
+        assert_eq!(once, "[core]\n\teditor = vim\n[user]\n\tname = user\n\temail = user@code-sbx\n");
+        prepare_sandbox_home(&dist).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), once);
+        // the user's own identity is kept byte for byte
+        let mine = "[user]\n\tname = Me\n\temail = me@x\n";
+        fs::write(&cfg, mine).unwrap();
+        prepare_sandbox_home(&dist).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), mine);
         let _ = fs::remove_dir_all(&dist);
     }
 
