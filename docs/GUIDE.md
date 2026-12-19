@@ -91,7 +91,7 @@ Projects must live in `<code-sbx folder>\workspace\`. Folders elsewhere, and lin
 
 - **Copy and paste.** Use Ctrl+C and Ctrl+V. The right-click Copy and Paste may not work, because programs inside cannot read your clipboard. In the terminal, right-click still pastes the text you copied.
 - **Python packages.** pip refuses to install outside a virtual environment. Make one in your project, activate it, then install (see the README). Without activating, this also works: `.venv\Scripts\python.exe -m pip install <package>`.
-- **Git.** Use HTTPS remotes (`https://...`). `ssh` does not start inside the sandbox, so `git@...` remotes do not work.
+- **Git.** Use HTTPS remotes (`https://...`). `ssh` does not start inside the sandbox, so `git@...` remotes do not work. Commits made inside default to the author `user <user@code-sbx>`; change it with `git config --global user.name "..."` and `git config --global user.email "..."` in the terminal.
 - **Search.** `rg` (ripgrep) is on the terminal's PATH, and Claude Code uses it for its own searches too (code-sbx sets `USE_BUILTIN_RIPGREP=0`). To make Claude Code use its built-in ripgrep instead:
   1. Close code-sbx.
   2. Open `<code-sbx folder>\data\sandbox-home\.claude\settings.json` in a text editor. If the file doesn't exist, create it.
