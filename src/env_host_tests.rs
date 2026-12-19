@@ -707,6 +707,8 @@ New-Item -ItemType Directory -Force X:\i1 | Out-Null
 git init -q X:\i1 2>&1 | Out-Null
 $o = git -C X:\i1 commit -q --allow-empty -m x 2>&1; Chk 'default identity commit' ($LASTEXITCODE -eq 0) $o
 $o = git -C X:\i1 log -1 --format='%an <%ae>|%cn <%ce>' 2>&1; Chk 'default author is user <user@code-sbx>' ("$o".Trim() -eq 'user <user@code-sbx>|user <user@code-sbx>') $o
+New-Item -ItemType Directory -Force X:\i0 | Out-Null
+$o = git init X:\i0 2>&1 | Out-String; Chk 'git init prints no hint' (($o -notmatch 'hint:') -and ($o -match 'Initialized')) $o
 git config --global user.name me 2>&1 | Out-Null
 New-Item -ItemType Directory -Force X:\i2 | Out-Null
 git init -q X:\i2 2>&1 | Out-Null
@@ -756,6 +758,7 @@ fn host_git_default_identity_and_user_override() {
     assert!(o.contains("BAD=0") && !o.contains("CHK FAIL"), "{o}");
     assert!(o.contains("CHK PASS default author is user <user@code-sbx>"), "{o}");
     assert!(o.contains("CHK PASS own name wins"), "{o}");
+    assert!(o.contains("CHK PASS git init prints no hint"), "{o}");
 }
 
 /// M011 Step 2b items 6b/6c, run inside the sandbox (base Python and a venv): multiprocessing works with the

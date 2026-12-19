@@ -82,7 +82,7 @@ pub fn sandbox_git_config_path(dist_root: &Path) -> PathBuf {
 /// edits this same file and replaces the values; a repository's `.git/config` and `GIT_AUTHOR_*` beat it.
 /// An existing file only gets a missing name/email added ([`with_default_identity`]), never a replaced one.
 pub const SANDBOX_GIT_CONFIG: &str =
-    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n[user]\n\tname = user\n\temail = user@code-sbx\n";
+    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n[advice]\n\tdefaultBranchName = false\n[user]\n\tname = user\n\temail = user@code-sbx\n";
 
 /// Default commit identity (see [`SANDBOX_GIT_CONFIG`]).
 pub const DEFAULT_GIT_NAME: &str = "user";
@@ -94,6 +94,8 @@ const SANDBOX_GIT_CONFIG_V1: &str = "[safe]\n\tdirectory = *\n[init]\n\tdefaultR
 const SANDBOX_GIT_CONFIG_V2: &str = "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n";
 const SANDBOX_GIT_CONFIG_V3: &str =
     "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n";
+const SANDBOX_GIT_CONFIG_V4: &str =
+    "[safe]\n\tdirectory = *\n[init]\n\tdefaultRefFormat = reftable\n[core]\n\tfscache = true\n[http]\n\tsslBackend = schannel\n\tschannelCheckRevoke = best-effort\n[user]\n\tname = user\n\temail = user@code-sbx\n";
 
 /// `existing` with the default identity added where the user has none: a missing `user.name` and/or
 /// `user.email` gets the default, a present one (any value, also empty) is never touched. `None` when
@@ -172,7 +174,7 @@ pub fn prepare_sandbox_home(dist_root: &Path) -> Result<(), String> {
         judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
     } else if let Ok(Some(old)) = crate::safefs::read_capped(&home, &cfg) {
         let o = old.replace("\r\n", "\n");
-        if o == SANDBOX_GIT_CONFIG_V1 || o == SANDBOX_GIT_CONFIG_V2 || o == SANDBOX_GIT_CONFIG_V3 {
+        if [SANDBOX_GIT_CONFIG_V1, SANDBOX_GIT_CONFIG_V2, SANDBOX_GIT_CONFIG_V3, SANDBOX_GIT_CONFIG_V4].contains(&o.as_str()) {
             judge(&cfg, crate::safefs::write_atomic(&home, &cfg, SANDBOX_GIT_CONFIG))?;
         } else if let Some(merged) = with_default_identity(&old) {
             // an edited file keeps everything; only a missing name/email is added
@@ -602,6 +604,12 @@ mod tests {
         fs::write(&cfg, SANDBOX_GIT_CONFIG_V3).unwrap();
         prepare_sandbox_home(&dist).unwrap();
         assert_eq!(fs::read_to_string(&cfg).unwrap(), SANDBOX_GIT_CONFIG);
+        fs::write(&cfg, SANDBOX_GIT_CONFIG_V4).unwrap();
+        prepare_sandbox_home(&dist).unwrap();
+        let v4 = fs::read_to_string(&cfg).unwrap();
+        assert_eq!(v4, SANDBOX_GIT_CONFIG);
+        assert!(v4.contains("[advice]\n\tdefaultBranchName = false\n"));
+        // an edited file does not get [advice]
         fs::write(&cfg, "[core]\n\teditor = vim\n").unwrap();
         prepare_sandbox_home(&dist).unwrap();
         let once = fs::read_to_string(&cfg).unwrap();
