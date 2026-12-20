@@ -638,6 +638,9 @@ pub struct SessionOptions {
     /// Test hook: pretend that this probe item succeeded.
     #[cfg(test)]
     pub force_fail: Option<ProbeItem>,
+    /// Test hook: build the private NUL map although NUL is open on this PC (compiled into tests only).
+    #[cfg(test)]
+    pub force_nul_map: bool,
 }
 
 impl SessionOptions {
@@ -654,7 +657,16 @@ impl SessionOptions {
             net_observer: None,
             #[cfg(test)]
             force_fail: None,
+            #[cfg(test)]
+            force_nul_map: false,
         }
+    }
+
+    fn force_nul_map(&self) -> bool {
+        #[cfg(test)]
+        return self.force_nul_map;
+        #[cfg(not(test))]
+        false
     }
 
     fn forced(&self) -> Option<ProbeItem> {
@@ -870,10 +882,16 @@ impl Session {
         crate::launch_timing::record("desktop", lap.elapsed());
         lap = Instant::now();
 
+        // 4b. private NUL device, only when NUL is closed to the sandbox token (built before the job; its undo step
+        // is pushed first, so it runs after the job has ended every process)
+        let nul_map = Self::start_nul_map(opts, &ac, undo);
+
         // 5. the one job
         let job = Arc::new(SandboxJob::create()?);
         let job_for_undo = Arc::clone(&job);
         undo.push("job", move || terminate_and_drain(&job_for_undo));
+        // before the first root: the port thread sets the map on every process of the job
+        job.set_nul_map(nul_map);
         // M4: memory and process limits (the sandbox flags stay), before the first process starts
         let limits = cfg.limits.resolve(crate::job::physical_memory());
         job.set_limits(&limits)?;
@@ -995,6 +1013,39 @@ impl Session {
         }, early_value))
     }
 
+    /// The private NUL device map: built only when the host check says NUL is closed to the sandbox token (or the
+    /// test hook forces it). Any failure is a `security.log` note and today's behaviour (no map).
+    fn start_nul_map(opts: &SessionOptions, ac: &OwnedSid, undo: &mut UndoStack) -> Option<Arc<crate::nulmap::NulMap>> {
+        use crate::nulmap::{NulMap, closed_for_sandbox, note};
+        let closed = if opts.force_nul_map() { Ok(true) } else { closed_for_sandbox(ac) };
+        match closed {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                note(&format!("NUL device map: not used, the NUL check failed: {e}"));
+                return None;
+            }
+        }
+        let built = crate::acl::current_user_sid()
+            .and_then(|u| u.to_string_sid())
+            .and_then(|user| NulMap::create(&user, &ac.to_string_sid()?));
+        match built {
+            Ok(map) => {
+                note(&format!("NUL device map: active (NUL is closed to the sandbox; {} per-logon drive letters copied)", map.letters()));
+                let m = map.clone();
+                undo.push("NUL device map", move || {
+                    m.close();
+                    Ok("NUL device map closed".to_string())
+                });
+                Some(map)
+            }
+            Err(e) => {
+                note(&format!("NUL device map: could not be built ({e}); NUL stays closed (node fallback only)"));
+                None
+            }
+        }
+    }
+
     /// Host-side AccessCheck plus the in-sandbox probe. Never panics; every problem is an item.
     fn launch_self_test(e: &CheckEnv) -> Vec<CheckItem> {
         let item = |name: &str, ok: bool, detail: String| CheckItem { name: name.into(), ok, detail };
@@ -1053,6 +1104,7 @@ impl Session {
         if let Ok((_, out)) = &ran {
             if let Some(ok) = crate::nul_fallback::parse_probe_line(out) {
                 crate::nul_fallback::record(ok);
+                crate::nulmap::probe_seen(ok);
             }
             // the probe's own sub-timings (its own line; the result parser never sees it)
             for (k, ms) in crate::launch_timing::parse_probe_timing(out) {
@@ -1078,6 +1130,27 @@ impl Session {
             },
         }
         items
+    }
+
+    /// Host tests: run `exe` as the ConPTY root of the session job (like `run_shell`, but any program).
+    #[cfg(test)]
+    pub(crate) fn conpty_command(&self, exe: &Path, cmdline: &str) -> Result<i32, String> {
+        let cwd = PathBuf::from(&self.drive_root);
+        crate::shim::run_conpty_with(|hpc| {
+            let o = RestrictedSpawnOptions {
+                exe_path: exe,
+                cmdline,
+                cwd: Some(&cwd),
+                job: None,
+                stdio: None,
+                inherit_handles: &[],
+                pseudo_console: Some(hpc),
+                env_block: Some(&self.env_block),
+                extra_flags: CREATE_NEW_PROCESS_GROUP,
+                no_window: false,
+            };
+            self.job.spawn_root(&self.token, &self.ac, Some(&self.lp_desktop), &o)
+        })
     }
 
     /// Run a non-interactive command in the sandbox (cwd = the drive root, product env).

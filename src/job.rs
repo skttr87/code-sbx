@@ -457,6 +457,8 @@ struct PortShared {
     usage: Mutex<Option<UsageLog>>,
     limit: Mutex<LimitState>,
     procs: Mutex<Option<ProcLog>>,
+    /// The private NUL device map (only on PCs where NUL is closed to the sandbox): set on every new process.
+    nul: Mutex<Option<Arc<crate::nulmap::NulMap>>>,
 }
 
 /// Pass `ev` to the limit sink unless its kind was reported within the rate window (then it is counted).
@@ -536,7 +538,7 @@ fn result_since(results: &[ModeResult], since: usize, pid: u32) -> Option<&ModeR
     results.get(since..)?.iter().find(|r| r.pid == pid)
 }
 
-fn set_mode_for(pid: u32) -> ModeResult {
+fn set_mode_for(pid: u32, nul: Option<&crate::nulmap::NulMap>) -> ModeResult {
     let t0 = Instant::now();
     let raw = unsafe {
         OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
@@ -559,6 +561,10 @@ fn set_mode_for(pid: u32) -> ModeResult {
             readback: None,
         };
     };
+    // the device map is not inherited: every process of the job gets it here, before its first NUL open
+    if let Some(m) = nul {
+        m.apply(h.as_raw());
+    }
     let mut mode = HARD_ERROR_MODE_RAW;
     let status = unsafe {
         nt_set(
@@ -657,7 +663,8 @@ fn port_loop(port: usize, job: usize, shared: Arc<PortShared>) {
             break;
         }
         if key == JOB_KEY && bytes == JOB_OBJECT_MSG_NEW_PROCESS {
-            let res = set_mode_for(ov as usize as u32);
+            let nul = shared.nul.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let res = set_mode_for(ov as usize as u32, nul.as_deref());
             let mut g = shared.results.lock().unwrap_or_else(|e| e.into_inner());
             g.push(res);
             shared.cv.notify_all();
@@ -736,6 +743,7 @@ impl SandboxJob {
             usage: Mutex::new(None),
             limit: Mutex::new(LimitState::default()),
             procs: Mutex::new(None),
+            nul: Mutex::new(None),
         });
         let (port_val, job_val, sh) = (port.as_raw() as usize, handle.as_raw() as usize, Arc::clone(&shared));
         let thread = std::thread::Builder::new()
@@ -747,6 +755,17 @@ impl SandboxJob {
 
     pub fn handle(&self) -> HANDLE {
         self.handle.as_raw()
+    }
+
+    /// From now on the port thread sets this NUL device map on every new process (`None` = stop doing it).
+    /// Set before the first root starts, so the root gets it before it runs.
+    pub fn set_nul_map(&self, map: Option<Arc<crate::nulmap::NulMap>>) {
+        *self.shared.nul.lock().unwrap_or_else(|e| e.into_inner()) = map;
+    }
+
+    /// The NUL device map of this job, if any.
+    pub fn nul_map(&self) -> Option<Arc<crate::nulmap::NulMap>> {
+        self.shared.nul.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Current job accounting (peak-active as observed so far).

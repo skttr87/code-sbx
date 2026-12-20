@@ -47,6 +47,9 @@ mod net_tests;
 pub mod netproxy;
 pub mod netutil;
 pub mod nul_fallback;
+pub mod nulmap;
+#[cfg(test)]
+mod nulmap_host_tests;
 pub mod offender;
 pub mod open;
 pub mod probe;

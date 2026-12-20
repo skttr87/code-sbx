@@ -891,6 +891,8 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
         security_log.log(&format!("{} {n}", crate::netutil::local_stamp()));
     }
     security_log.log(&format!("{} {}", crate::netutil::local_stamp(), crate::appcontainer::token_mode_line()));
+    // the private NUL device map's notes (built, failed, closed) go to security.log too
+    crate::nulmap::attach_log(security_log.clone());
     for note in crate::safefs::take_moved_notes() {
         security_log.log(&format!("{} {}", crate::netutil::local_stamp(), note));
     }
