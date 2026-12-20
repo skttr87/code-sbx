@@ -125,7 +125,7 @@ fn m006_selftest_default_and_host_e2e() {
     }
     assert!(!st_stdout.contains("#08 "), "default mode has no host checks:\n{st_stdout}");
 
-    // 2. Host self-test (--host): runs checks + CredMan roundtrip + profile cleanup verification
+    // 2. Host self-test (--host): runs checks + profile cleanup verification
     let host_out = Command::new(&exe)
         .args(["self-test", "--host"])
         .output()
@@ -138,8 +138,8 @@ fn m006_selftest_default_and_host_e2e() {
         host_out.status.code()
     );
     assert!(
-        host_stdout.contains("[PASS] #08 ") && host_stdout.contains("[PASS] #09 "),
-        "self-test --host missing #08/#09:\n{host_stdout}"
+        host_stdout.contains("[PASS] #09 "),
+        "self-test --host missing #09:\n{host_stdout}"
     );
     assert!(
         !dist_root.join("data").join("host-changes.log").exists(),

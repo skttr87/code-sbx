@@ -5,9 +5,6 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::GetSecurityInfo;
-use windows_sys::Win32::Security::Credentials::{
-    CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredReadW, CredWriteW,
-};
 use windows_sys::Win32::Security::{
     ACL, ACL_SIZE_INFORMATION, AclSizeInformation, EqualSid, GetAce, GetAclInformation,
     GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
@@ -80,16 +77,6 @@ impl Drop for HostCleanupGuard<'_> {
     fn drop(&mut self) {
         if self.active {
             let _ = cleanup_host(self.dist_root);
-        }
-    }
-}
-
-struct SelftestCredGuard(Vec<u16>);
-
-impl Drop for SelftestCredGuard {
-    fn drop(&mut self) {
-        unsafe {
-            CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0);
         }
     }
 }
@@ -359,56 +346,6 @@ fn check_3_integrity_labels(dist_root: &Path) -> Result<String, String> {
     Ok("Low IL on workspace; Medium IL on data".to_string())
 }
 
-fn credman_roundtrip_check() -> Result<String, String> {
-    let target_name = "code-sbx-selftest-cred";
-    let target_w = to_wide(target_name);
-    let _cred_guard = SelftestCredGuard(target_w.clone());
-
-    let mut secret = b"selftest-secret-payload".to_vec();
-    let cred = CREDENTIALW {
-        Flags: 0,
-        Type: CRED_TYPE_GENERIC,
-        TargetName: target_w.as_ptr() as *mut u16,
-        Comment: null_mut(),
-        LastWritten: windows_sys::Win32::Foundation::FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        },
-        CredentialBlobSize: secret.len() as u32,
-        CredentialBlob: secret.as_mut_ptr(),
-        Persist: CRED_PERSIST_SESSION,
-        AttributeCount: 0,
-        Attributes: null_mut(),
-        TargetAlias: null_mut(),
-        UserName: null_mut(),
-    };
-    if unsafe { CredWriteW(&raw const cred, 0) } == 0 {
-        return Err(format!("CredWriteW failed: {}", last_win32_error()));
-    }
-
-    let mut read_ptr: *mut CREDENTIALW = null_mut();
-    if unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut read_ptr) } == 0
-        || read_ptr.is_null()
-    {
-        return Err(format!("CredReadW failed: {}", last_win32_error()));
-    }
-    let read_ok = unsafe {
-        let c = &*read_ptr;
-        let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-        blob == secret.as_slice()
-    };
-    unsafe {
-        windows_sys::Win32::Security::Credentials::CredFree(read_ptr.cast());
-    }
-    if !read_ok {
-        return Err("CredReadW payload mismatch".to_string());
-    }
-    if unsafe { CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
-        return Err(format!("CredDeleteW failed: {}", last_win32_error()));
-    }
-    Ok("Reversible `code-sbx-selftest-cred` CredMan round-trip + delete OK (Tier-1 DPAPI skipped per S1/S2 NO-GO)".to_string())
-}
-
 /// Host-free: the job UI limits are exactly 0xFF (clipboard read and write, atoms, handles, desktop, ...).
 fn check_ui_limits_constant() -> Result<String, String> {
     let v = crate::job::SANDBOX_UI_LIMITS;
@@ -568,21 +505,8 @@ pub fn run_selftest(dist_root: &Path, host_mode: bool) -> i32 {
     push_res(&mut records, 7, "Drive letter choice order", check_letter_choice_order());
 
     if host_mode {
-        push_res(&mut records, 8, "Host CredMan reversible round-trip", credman_roundtrip_check());
         let cleanup_res = cleanup_host(dist_root).and_then(|actions| {
             host_guard.active = false;
-            // Verify zero lingering selftest cred
-            let target_w = to_wide("code-sbx-selftest-cred");
-            let mut read_ptr: *mut CREDENTIALW = null_mut();
-            let exists = unsafe {
-                CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut read_ptr)
-            };
-            if exists != 0 && !read_ptr.is_null() {
-                unsafe {
-                    windows_sys::Win32::Security::Credentials::CredFree(read_ptr.cast());
-                }
-                return Err("code-sbx-selftest-cred still present after cleanup".to_string());
-            }
             // Verify the CodeSbx.Cmd profile is gone after DeleteAppContainerProfile
             if crate::cleanup::appcontainer_profile_exists() {
                 return Err(format!("{APPCONTAINER_NAME} profile still registered after cleanup-host"));
