@@ -35,7 +35,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
     JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    IsProcessInJob, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -538,7 +538,7 @@ fn result_since(results: &[ModeResult], since: usize, pid: u32) -> Option<&ModeR
     results.get(since..)?.iter().find(|r| r.pid == pid)
 }
 
-fn set_mode_for(pid: u32, nul: Option<&crate::nulmap::NulMap>) -> ModeResult {
+fn set_mode_for(job: HANDLE, pid: u32, nul: Option<&crate::nulmap::NulMap>) -> ModeResult {
     let t0 = Instant::now();
     let raw = unsafe {
         OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
@@ -561,7 +561,24 @@ fn set_mode_for(pid: u32, nul: Option<&crate::nulmap::NulMap>) -> ModeResult {
             readback: None,
         };
     };
-    // the device map is not inherited: every process of the job gets it here, before its first NUL open
+    // The PID may have been reused by a process outside the job (the original one already exited). Touch
+    // nothing of such a process: no device map and no hard-error mode.
+    let mut in_job = 0;
+    if unsafe { IsProcessInJob(h.as_raw(), job, &raw mut in_job) } == 0 || in_job == 0 {
+        static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::nulmap::note("job: a new-process message named a process that is not in the job (PID reused); skipped");
+        }
+        return ModeResult {
+            pid,
+            status: 0xC000_0001u32 as i32,
+            latency_us: t0.elapsed().as_micros(),
+            detail: "process is not in the job (PID reused); nothing applied".into(),
+            readback: None,
+        };
+    }
+    // The device map is not inherited: every process of the job gets it here, right after it starts. A
+    // child that opens NUL very early can still be denied once (functional only, not a security gap).
     if let Some(m) = nul {
         m.apply(h.as_raw());
     }
@@ -664,7 +681,7 @@ fn port_loop(port: usize, job: usize, shared: Arc<PortShared>) {
         }
         if key == JOB_KEY && bytes == JOB_OBJECT_MSG_NEW_PROCESS {
             let nul = shared.nul.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let res = set_mode_for(ov as usize as u32, nul.as_deref());
+            let res = set_mode_for(job as HANDLE, ov as usize as u32, nul.as_deref());
             let mut g = shared.results.lock().unwrap_or_else(|e| e.into_inner());
             g.push(res);
             shared.cv.notify_all();

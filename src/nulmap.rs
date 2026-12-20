@@ -39,6 +39,12 @@ use crate::netutil::NetLog;
 
 /// Instances created up front and kept ready (a burst of parallel opens must never find the sink busy).
 const POOL: usize = 32;
+/// Most simultaneous NUL connections. Each one costs a host thread and a small buffer, and the feeder visits
+/// all of them every millisecond. Real programs hold a handful of NUL handles; 1024 leaves plenty of room
+/// while keeping the worst case near 1024 threads, 16 MiB of buffers and a short feeder pass.
+const MAX_CONNECTIONS: usize = 1024;
+/// Read buffer of one drain thread; what it reads is discarded.
+const DRAIN_BUF: usize = 16 * 1024;
 /// The feeder ticks every 1 ms while something happened lately, then every 4 ms (a long-lived idle NUL handle
 /// must not keep the system timer at 1 ms for the whole session).
 const BUSY_TICK_100NS: i64 = -10_000;
@@ -316,6 +322,10 @@ struct SinkShared {
     drained: AtomicU64,
     feeds: AtomicU64,
     restarts: AtomicU32,
+    /// Most simultaneous connections; more are refused.
+    max_conns: usize,
+    refused: AtomicU32,
+    cap_noted: AtomicBool,
 }
 
 pub struct Sink {
@@ -396,8 +406,15 @@ fn release(sh: &SinkShared, h: usize) {
 /// Read and drop everything one client writes, until it closes its end.
 fn drain(sh: &SinkShared, h: usize) {
     let hh = h as HANDLE;
+    // a small buffer (the data is thrown away), and an allocation that fails must not abort the host
+    let mut buf: Vec<u8> = Vec::new();
+    if buf.try_reserve_exact(DRAIN_BUF).is_err() {
+        note("NUL device map: out of memory for a drain buffer; one NUL connection was dropped");
+        release(sh, h);
+        return;
+    }
+    buf.resize(DRAIN_BUF, 0);
     let ev = unsafe { CreateEventW(null(), 1, 0, null()) };
-    let mut buf = vec![0u8; 65536];
     loop {
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = ev;
@@ -421,7 +438,22 @@ fn drain(sh: &SinkShared, h: usize) {
 
 fn new_connection(sh: &Arc<SinkShared>, h: HANDLE) {
     let hv = h as usize;
-    sh.active.lock().unwrap_or_else(|e| e.into_inner()).push(hv);
+    let mut g = sh.active.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= sh.max_conns {
+        // over the cap: hang up at once (the client's I/O fails); one log line per session
+        unsafe {
+            DisconnectNamedPipe(h);
+            CloseHandle(h);
+        }
+        drop(g);
+        sh.refused.fetch_add(1, Ordering::Relaxed);
+        if !sh.cap_noted.swap(true, Ordering::Relaxed) {
+            note("NUL device map: too many simultaneous NUL connections from the sandbox; extra ones are refused");
+        }
+        return;
+    }
+    g.push(hv);
+    drop(g);
     sh.conns.fetch_add(1, Ordering::Relaxed);
     sh.fresh.store(true, Ordering::Relaxed);
     sh.cv.notify_all();
@@ -571,6 +603,10 @@ impl Sink {
     /// Create the first instance (`FIRST_PIPE_INSTANCE`) and the other pool instances, then start the acceptor
     /// and the feeder. DACL: the host user and SYSTEM full, the package SID read and write.
     pub fn start(leaf: &str, user_sid: &str, package_sid: &str) -> Result<Sink, String> {
+        Self::start_with_cap(leaf, user_sid, package_sid, MAX_CONNECTIONS)
+    }
+
+    fn start_with_cap(leaf: &str, user_sid: &str, package_sid: &str, max_conns: usize) -> Result<Sink, String> {
         let sd = Sd::from_sddl(&format!("O:{user_sid}D:(A;;GA;;;{user_sid})(A;;GA;;;SY)(A;;0x12019f;;;{package_sid})"))?;
         let stop_ev = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop_ev.is_null() {
@@ -588,6 +624,9 @@ impl Sink {
             drained: AtomicU64::new(0),
             feeds: AtomicU64::new(0),
             restarts: AtomicU32::new(0),
+            max_conns,
+            refused: AtomicU32::new(0),
+            cap_noted: AtomicBool::new(false),
         });
         let pool = make_pool(&sh, true).inspect_err(|_| unsafe {
             CloseHandle(stop_ev);
@@ -962,6 +1001,48 @@ mod tests {
     }
 
     #[test]
+    fn sink_refuses_connections_over_the_cap_and_keeps_working() {
+        let cap = 40; // more than the pool, so refilled slots are used too
+        let user = crate::acl::current_user_sid().unwrap().to_string_sid().unwrap();
+        let leaf = format!("codesbx-nul-test-{}", crate::ide_server::random_hex(6).unwrap());
+        let path = format!(r"\\.\pipe\{leaf}");
+        let sink = Sink::start_with_cap(&leaf, &user, PKG, cap).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..cap + 30 {
+            // a refilled pool slot can lag a moment (pipe busy); retry briefly
+            for _ in 0..50 {
+                if let Ok(f) = open_rw(&path) {
+                    held.push(f);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            assert!(sink.active() <= cap, "the count went over the cap");
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        while sink.active() < cap && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(sink.active(), cap);
+        assert!(sink.sh.refused.load(Ordering::Relaxed) >= 1, "extra connections were refused");
+        assert!(sink.sh.cap_noted.load(Ordering::Relaxed));
+        // after the clients close, the slots are free again and a new client works
+        drop(held);
+        let until = Instant::now() + Duration::from_secs(3);
+        while sink.active() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(sink.active(), 0);
+        let mut f = open_rw(&path).unwrap();
+        let mut buf = [0u8; 8];
+        f.write_all(b"x").unwrap();
+        assert_eq!(f.read(&mut buf).unwrap(), 0);
+        assert!(sink.active() <= cap);
+        drop(f);
+        sink.stop();
+    }
+
+    #[test]
     fn sink_stop_closes_open_connections_and_instances() {
         let (sink, path) = test_sink();
         let mut f = open_rw(&path).unwrap();
@@ -997,6 +1078,11 @@ mod tests {
         }
         assert_eq!(code, 7);
         assert!(map.sink().connections() >= 1, "the sink saw the process's NUL opens");
+        // the drain thread may still be reading when cmd has exited
+        let until = Instant::now() + Duration::from_secs(5);
+        while map.sink().drained() < 5 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(map.sink().drained() >= 5, "`hello` went to the sink");
         let handles = map.raw_handles();
         assert!(handles.len() >= 2);
