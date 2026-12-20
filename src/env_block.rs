@@ -194,7 +194,8 @@ pub fn python_ca_bundle(dist_root: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// PATH of the sandbox: staged tools first, then System32, Windows, PowerShell 5.1. The real
+/// PATH of the sandbox: staged tools first (the cmd shim, then the `git` console launcher `tools\gitshim`, which starts
+/// the real git by full path), then System32, Windows, PowerShell 5.1. The real
 /// `git.exe` (`ucrt64\bin`) comes BEFORE the `cmd\git.exe` launcher: the launcher starts the real
 /// binary as a second process, which cost ~16-25 ms per git call inside the sandbox (M010 Step 6).
 /// With `cmd_shim` the `tools\cmdshim` folder comes first (M010 Step 8: a bare `cmd`/`cmd.exe` found by a PATH
@@ -208,7 +209,10 @@ pub fn sandbox_path_entries(dist_root: &Path, system_root: &str, cmd_shim: bool)
     let node = dist_root.join("tools").join("node");
     let node = node.join("node.exe").is_file().then(|| s(node));
     let npm_bin = crate::npmshim::npm_installed(dist_root).then(|| s(crate::npmshim::npm_bin_dir(dist_root)));
+    let git_shim = s(crate::gitshim::gitshim_dir(dist_root));
     let rest = [
+        // v0.1.6: the `git` console launcher (git-for-windows/git#6618 workaround), ahead of `ucrt64\bin`
+        Some(git_shim),
         // H22: the bare-name rundll32 shim must come before System32
         Some(s(crate::link::link_tools_dir(dist_root))),
         Some(s(git.join("ucrt64").join("bin"))),
@@ -463,7 +467,7 @@ mod tests {
             Some(dist.join("tools").join("link").join("code-sbx-open.exe").to_string_lossy().as_ref())
         );
 
-        // PATH order: cmd shim, link tools (rundll32 shim), git ucrt64\bin (real git.exe), git cmd (launcher), python, python\Scripts, System32, Windows, PS 5.1, tools\bin (rg, last)
+        // PATH order: cmd shim, git launcher, link tools (rundll32 shim), git ucrt64\bin (real git.exe), git cmd (launcher), python, python\Scripts, System32, Windows, PS 5.1, tools\bin (rg, last)
         let path = get("PATH").unwrap();
         let parts: Vec<&str> = path.split(';').collect();
         let git = dist.join("tools").join("git");
@@ -472,6 +476,7 @@ mod tests {
         assert_eq!(get("ComSpec").as_deref(), Some(shim_exe.to_string_lossy().as_ref()), "COMSPEC = the cmd shim");
         let want = [
             dist.join("tools").join("cmdshim").to_string_lossy().to_string(),
+            dist.join("tools").join("gitshim").to_string_lossy().to_string(),
             dist.join("tools").join("link").to_string_lossy().to_string(),
             git.join("ucrt64").join("bin").to_string_lossy().to_string(),
             git.join("cmd").to_string_lossy().to_string(),

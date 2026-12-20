@@ -166,19 +166,19 @@ pub fn raw_command_line() -> Vec<u16> {
     }
 }
 
-/// Start `app` (NUL-terminated path) with `cl` (NUL-terminated command line) the way the `cmd` shim starts the real
-/// cmd (std handles from the inherited CRT block, else GetStdHandle, no CRT block for the child, same env, cwd and
-/// console), wait, and return its exact exit code. Ctrl+C/Ctrl+Break are ignored by this process itself.
-/// `label` and `shown` only appear in the error line when the start fails.
-pub fn run_passthrough(label: &str, shown: &str, app: &[u16], mut cl: Vec<u16>) -> i32 {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
-    use windows_sys::Win32::System::Console::{
-        GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
-    };
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess, GetStartupInfoW, INFINITE, PROCESS_INFORMATION,
-        STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
-    };
+/// The three std handles this process was started with (inherited CRT block entries first, else `GetStdHandle`),
+/// each marked inheritable, plus the show-window startup fields.
+pub struct InheritedStd {
+    pub std_h: [windows_sys::Win32::Foundation::HANDLE; 3],
+    pub flags: u32,
+    pub show: u16,
+}
+
+/// Collect [`InheritedStd`] (the way the `cmd` shim always did).
+pub fn inherited_std() -> InheritedStd {
+    use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::{GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW};
 
     let mut mine: STARTUPINFOW = unsafe { std::mem::zeroed() };
     mine.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -202,17 +202,49 @@ pub fn run_passthrough(label: &str, shown: &str, app: &[u16], mut cl: Vec<u16>) 
             unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
         }
     }
+    InheritedStd { std_h, flags: mine.dwFlags & STARTF_USESHOWWINDOW, show: mine.wShowWindow }
+}
+
+/// Start `app` (NUL-terminated path) with `cl` (NUL-terminated command line) the way the `cmd` shim starts the real
+/// cmd (std handles from the inherited CRT block, else GetStdHandle, no CRT block for the child, same env, cwd and
+/// console), wait, and return its exact exit code. Ctrl+C/Ctrl+Break are ignored by this process itself.
+/// `label` and `shown` only appear in the error line when the start fails.
+pub fn run_passthrough(label: &str, shown: &str, app: &[u16], cl: Vec<u16>) -> i32 {
+    spawn_wait(label, shown, app, cl, &inherited_std(), None, &[])
+}
+
+/// [`run_passthrough`] with an optional CRT block for the child (`lpReserved2`) and handles that this process
+/// closes right after `CreateProcess` (its own duplicates), whether or not the start worked.
+pub fn spawn_wait(
+    label: &str,
+    shown: &str,
+    app: &[u16],
+    mut cl: Vec<u16>,
+    inh: &InheritedStd,
+    block: Option<&[u8]>,
+    close_after_start: &[windows_sys::Win32::Foundation::HANDLE],
+) -> i32 {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Console::{GetConsoleCP, SetConsoleCtrlHandler};
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+        STARTUPINFOW, WaitForSingleObject,
+    };
 
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
     si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    si.dwFlags = STARTF_USESTDHANDLES | (mine.dwFlags & STARTF_USESHOWWINDOW);
-    si.wShowWindow = mine.wShowWindow;
-    si.hStdInput = std_h[0];
-    si.hStdOutput = std_h[1];
-    si.hStdError = std_h[2];
-    // cbReserved2 = 0, lpReserved2 = NULL: the point of the shim
+    si.dwFlags = STARTF_USESTDHANDLES | inh.flags;
+    si.wShowWindow = inh.show;
+    si.hStdInput = inh.std_h[0];
+    si.hStdOutput = inh.std_h[1];
+    si.hStdError = inh.std_h[2];
+    if let Some(b) = block {
+        si.cbReserved2 = b.len() as u16;
+        si.lpReserved2 = b.as_ptr().cast_mut();
+    }
+    // without a block (cbReserved2 = 0, lpReserved2 = NULL) msvcrt never sees one: the point of the cmd shim
 
-    // no console (a DETACHED parent): keep it that way instead of letting cmd open a new console
+    // no console (a DETACHED parent): keep it that way instead of letting the child open a new console
     let flags = if unsafe { GetConsoleCP() } == 0 { DETACHED_PROCESS } else { 0 };
     unsafe { SetConsoleCtrlHandler(Some(ignore_ctrl_c), 1) };
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
@@ -230,9 +262,12 @@ pub fn run_passthrough(label: &str, shown: &str, app: &[u16], mut cl: Vec<u16>) 
             &raw mut pi,
         )
     };
+    let err = unsafe { GetLastError() };
+    for h in close_after_start {
+        unsafe { CloseHandle(*h) };
+    }
     if ok == 0 {
-        let e = unsafe { GetLastError() };
-        eprintln!("{label} (code-sbx): cannot start {shown}: Windows error {e}");
+        eprintln!("{label} (code-sbx): cannot start {shown}: Windows error {err}");
         return 1;
     }
     unsafe {
@@ -246,7 +281,6 @@ pub fn run_passthrough(label: &str, shown: &str, app: &[u16], mut cl: Vec<u16>) 
     unsafe { CloseHandle(pi.hProcess) };
     code as i32
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

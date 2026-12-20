@@ -632,7 +632,7 @@ $bad = 0
 $env:GIT_AUTHOR_NAME='t'; $env:GIT_COMMITTER_NAME='t'; $env:GIT_AUTHOR_EMAIL='t@example.invalid'; $env:GIT_COMMITTER_EMAIL='t@example.invalid'
 function Chk([string]$n, [bool]$ok, $d) { if (-not $ok) { $script:bad++ }; "CHK {0} {1}: {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $n, ("$d" -replace "[\r\n]+", ' / ') }
 $src = (Get-Command git.exe).Source
-Chk 'bare git is the real binary' ($src -like '*\tools\git\ucrt64\bin\git.exe') $src
+Chk 'bare git is the launcher' ($src -like '*\tools\gitshim\git.exe') $src
 $o = git --version 2>&1; Chk 'git --version' ($LASTEXITCODE -eq 0) $o
 $o = git config --get core.fscache 2>&1; Chk 'seeded core.fscache' ("$o".Trim() -eq 'true') $o
 $o = git --exec-path 2>&1; Chk 'exec path exists' (Test-Path -LiteralPath "$o") $o
@@ -660,7 +660,7 @@ $o = git -C X:\g1 status --porcelain 2>&1; Chk 'status clean after hook run' ($L
 "BAD=$bad"
 "##;
 
-/// M010 Step 6: with the real `ucrt64\bin\git.exe` before the `cmd\git.exe` launcher on PATH, a bare `git`
+/// M010 Step 6 (v0.1.6: the bare `git` is the `tools\gitshim` launcher, which starts the real `ucrt64\bin\git.exe`): a bare `git`
 /// must still do everything the launcher did (hooks and `!` aliases through sh.exe, local clone, credential helper
 /// from git-core, repository discovery stop at the workspace root) and the seeded `core.fscache` must be active.
 #[test]
@@ -670,7 +670,11 @@ fn host_git_bare_name_uses_the_real_binary() {
     let _h = host_test_lock();
     let _p = crate::profile_test_lock();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let git_zip = root.join(".tmp").join("s24").join("dl").join(MINGIT_ASSET.filename);
+    let git_zip = [root.join(".tmp").join("s24").join("dl"), root.join(".tmp").join("m005-cache")]
+        .into_iter()
+        .map(|d| d.join(MINGIT_ASSET.filename))
+        .find(|p| p.is_file())
+        .expect("cached MinGit archive");
     let top = project_tmp("step6-git-bare");
     let _ = std::fs::remove_dir_all(&top);
     let _tmp = TmpGuard(top.clone());
@@ -696,7 +700,7 @@ fn host_git_bare_name_uses_the_real_binary() {
     compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
     assert_eq!(c, 0, "{o}");
     assert!(o.contains("BAD=0") && !o.contains("CHK FAIL"), "{o}");
-    assert!(o.contains("CHK PASS bare git is the real binary"), "{o}");
+    assert!(o.contains("CHK PASS bare git is the launcher"), "{o}");
 }
 
 const GIT_IDENTITY_CHECK_PS1: &str = r##"

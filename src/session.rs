@@ -824,6 +824,8 @@ impl Session {
         crate::link::stage_link_tools(dist, &probe_exe)?;
         // M010 Step 8: the `cmd` shim (tools\cmdshim\cmd.exe, same exe); on PATH/COMSPEC only with [compat] cmd_shim
         crate::cmdshim::stage_cmd_shim(dist, &probe_exe)?;
+        // v0.1.6: the git console launcher (tools\gitshim\git.exe, same exe; git-for-windows/git#6618 workaround)
+        crate::gitshim::stage_git_shim(dist, &probe_exe)?;
         // M022 1b: the `npm`/`npx` launchers (tools\npm-bin, same exe); only once setup has installed npm
         if crate::npmshim::npm_installed(dist) {
             crate::npmshim::stage_npm_launchers(dist, &probe_exe)?;
