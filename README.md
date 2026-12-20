@@ -32,6 +32,8 @@ code-sbx opens a code editor (based on VSCodium, the community build of VS Code)
 
 Lately, AI coding agents seem to make more unpredictable, sometimes hallucinated decisions. Maybe it's just what I see, maybe it's happening everywhere. My projects share a drive with my personal files, and I didn't want to give up near-native speed by working inside a VM. So I built code-sbx: the agent gets my project, not my whole PC.
 
+**A real example (December 2026).** While I was building code-sbx, an AI agent ran a test program directly on my PC, outside any sandbox. The program asked Windows to sign in as my user with a made-up password. Seconds later Windows created new encryption keys for my account. Afterwards, two apps that lock their data with those keys could no longer open it: my messaging app lost its desktop database, and my browser lost its saved passwords and extensions. The timing points to that test; the exact Windows mechanism isn't confirmed. code-sbx itself never makes such calls. I haven't tested whether the sandbox would have blocked this particular call, but it's the kind of surprise I'd rather have happen inside a locked room than on my whole PC. Since then, agents working on this project are blocked from calling sign-in and credential functions, and experiments that need them run only in a throwaway VM.
+
 
 ## Get started
 
