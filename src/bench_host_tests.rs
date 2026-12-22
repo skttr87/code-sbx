@@ -1484,7 +1484,7 @@ mod tests {
     use super::*;
 
     const OK_JSON: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4321,"num_turns":3,"result":"done","total_cost_usd":0.0412,"usage":{"input_tokens":12,"cache_creation_input_tokens":3000,"cache_read_input_tokens":45000,"output_tokens":250}}"#;
-    const LOGIN_JSON: &str = r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":120,"num_turns":1,"result":"Not logged in · Please run /login","total_cost_usd":0,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}"#;
+    const LOGIN_JSON: &str = r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":120,"num_turns":1,"result":"Not logged in Â· Please run /login","total_cost_usd":0,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}"#;
 
     fn rec(task: &str, side: Side, run: usize, m: Metrics) -> Rec {
         let task_done = !m.is_error;
@@ -1743,6 +1743,20 @@ fn host_startup_trace() {
         println!("[startup] {label}: host {hv:?} med {} ms | inside {iv:?} med {} ms", med(&mut hv.clone()), med(&mut iv.clone()));
     }
 
+    // CODE_SBX_STARTUP_JS=file: run that node script host vs inside, print its output (per-call timing probe).
+    if let Ok(js) = std::env::var("CODE_SBX_STARTUP_JS") {
+        let rundir = dist.join("workspace").join("bench-runs").join("startup");
+        std::fs::copy(&js, rundir.join("probe.js")).unwrap();
+        let node_in = dist.join(r"tools\node\node.exe");
+        let node_host = node_in.clone();
+        for _ in 0..n {
+            let h = Command::new(&node_host).arg(rundir.join("probe.js")).current_dir(&host_cwd).env("PATH", &host_path).output().unwrap();
+            println!("[probe] host\n{}", String::from_utf8_lossy(&h.stdout));
+            let r = s.run_command_in(&node_in, &format!(r"node.exe {x}bench-runs\startup\probe.js"), &cwd, 60, &[]);
+            println!("[probe] inside\n{r:?}");
+        }
+    }
+
     // Claude Code's own start-up without API: stream-json `initialize` round trip.
     let (mut hv, mut iv) = (Vec::new(), Vec::new());
     let mut in_env: Vec<(&str, &str)> = vec![("DISABLE_AUTOUPDATER", "1")];
@@ -1759,6 +1773,21 @@ fn host_startup_trace() {
                 .collect();
             *k = "PATH".into();
             *v = kept.join(";");
+        }
+    }
+    // PATHKEEP=n: the session PATH reduced to its first n entries (prefix growth)
+    for (k, v) in extra_env.iter_mut() {
+        if k == "PATHKEEP" {
+            let sr = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let all = crate::env_block::sandbox_path_entries(&dist, &sr, true);
+            println!("[startup] PATH entries: {all:?}");
+            // "n" keeps the first n entries, "=i" keeps only entry i, "-i" drops entry i
+            *v = match v.split_at(v.starts_with(['=', '-']) as usize) {
+                ("=", i) => all[i.parse::<usize>().unwrap()].clone(),
+                ("-", i) => all.iter().enumerate().filter(|(j, _)| j.to_string() != i).map(|(_, e)| e.as_str()).collect::<Vec<_>>().join(";"),
+                (_, n) => all[..n.parse::<usize>().unwrap().min(all.len())].join(";"),
+            };
+            *k = "PATH".into();
         }
     }
     for (k, v) in &extra_env {
