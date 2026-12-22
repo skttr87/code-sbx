@@ -307,7 +307,7 @@ def main() -> int:
         "--out",
         type=Path,
         default=None,
-        help="Output zip path (default: <repo_root>/dist/code-sbx-v0.1.6-win64.zip).",
+        help="Output zip path (default: <repo_root>/dist/code-sbx-v0.1.7-win64.zip).",
     )
     parser.add_argument(
         "--skip-cli-help",
@@ -317,7 +317,7 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = args.repo_root.resolve()
-    out_zip = (args.out or (repo_root / "dist" / "code-sbx-v0.1.6-win64.zip")).resolve()
+    out_zip = (args.out or (repo_root / "dist" / "code-sbx-v0.1.7-win64.zip")).resolve()
     if args.stage_dir is not None:
         stage_dir = args.stage_dir.resolve()
     else:
