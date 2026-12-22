@@ -1008,19 +1008,29 @@ mod tests {
         let path = format!(r"\\.\pipe\{leaf}");
         let sink = Sink::start_with_cap(&leaf, &user, PKG, cap).unwrap();
         let mut held = Vec::new();
+        let mut skipped = 0;
         for _ in 0..cap + 30 {
-            // a refilled pool slot can lag a moment (pipe busy); retry briefly
-            for _ in 0..50 {
+            // a refilled pool slot can lag (pipe busy) while the acceptor thread is starved on a loaded PC: retry
+            // until a generous deadline, not a fixed few hundred ms (a skipped open meant no refusal was ever seen)
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
                 if let Ok(f) = open_rw(&path) {
                     held.push(f);
+                    break;
+                }
+                if Instant::now() >= until {
+                    skipped += 1;
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(4));
             }
             assert!(sink.active() <= cap, "the count went over the cap");
         }
-        let until = Instant::now() + Duration::from_secs(3);
-        while sink.active() < cap && Instant::now() < until {
+        assert_eq!(skipped, 0, "every client open succeeded (a refused one is still opened, then hung up)");
+        // a client's open succeeds as soon as a pool instance listens, before the acceptor thread has counted or
+        // refused it: wait for that thread (it can lag under load) instead of reading the counters at once
+        let until = Instant::now() + Duration::from_secs(10);
+        while (sink.active() < cap || sink.sh.refused.load(Ordering::Relaxed) < 1) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(sink.active(), cap);
