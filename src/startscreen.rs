@@ -157,11 +157,26 @@ pub enum LineState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusModel {
     lines: Vec<(String, LineState)>,
+    /// Lines before this index belong to the start itself (kept across retries); the later ones belong to the
+    /// current launch attempt.
+    base: usize,
 }
 
 impl StatusModel {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The first launch attempt starts: what is on screen now stays across retries.
+    pub fn mark_attempt(&mut self) {
+        self.base = self.lines.len();
+    }
+
+    /// An attempt failed and the launch waits: the failed attempt's lines (and an earlier wait line) are replaced
+    /// by this ONE line. The next step finishes it ("... done"), so a retry never adds repeated lines.
+    pub fn wait(&mut self, text: &str) {
+        self.lines.truncate(self.base);
+        self.lines.push((text.trim().to_string(), LineState::Running));
     }
 
     /// A new step starts: every running one is done (steps that ran side by side end together here).
@@ -682,6 +697,16 @@ pub fn status(text: &str) {
     update(|m| m.step(text));
 }
 
+/// The first launch attempt starts (lines on screen now stay across retries).
+pub fn mark_attempt() {
+    update(|m| m.mark_attempt());
+}
+
+/// A launch attempt failed and the launch waits: one line in place (see [`StatusModel::wait`]).
+pub fn wait(text: &str) {
+    update(|m| m.wait(text));
+}
+
 /// M016: a step starts and the running ones keep running (checks and IDE server side by side).
 pub fn begin(text: &str) {
     update(|m| m.begin(text));
@@ -1063,6 +1088,28 @@ mod tests {
         m.finish();
         assert_eq!(m.lines()[2].1, LineState::Done);
         assert!(m.display(0).is_empty());
+    }
+
+    #[test]
+    fn retries_and_waits_share_one_line_in_place() {
+        let mut m = StatusModel::new();
+        m.step("checking previous session");
+        m.mark_attempt();
+        m.step("checking isolation");
+        m.begin("starting IDE server");
+        m.wait("waiting for Windows, trying again (2)");
+        assert_eq!(m.display(9), ["checking previous session ... done", "waiting for Windows, trying again (2) ..."]);
+        // the next attempt finishes the wait line, its steps follow
+        m.step("checking isolation");
+        m.begin("starting IDE server");
+        assert_eq!(
+            m.display(9),
+            ["checking previous session ... done", "waiting for Windows, trying again (2) ... done", "checking isolation ...", "starting IDE server ..."]
+        );
+        // a late end of a dropped step does nothing; the second wait replaces the first wait line
+        m.wait("waiting for Windows, trying again (3)");
+        m.end("starting IDE server");
+        assert_eq!(m.display(9), ["checking previous session ... done", "waiting for Windows, trying again (3) ..."]);
     }
 
     #[test]

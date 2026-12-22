@@ -1038,6 +1038,8 @@ pub(crate) fn run_open_quietly(opts: &OpenOptions) -> (Result<OpenOutcome, OpenE
                 if let Some(t) = crate::launch_timing::current() {
                     t.new_attempt();
                 }
+            } else {
+                crate::startscreen::mark_attempt();
             }
             run_open(opts)
         },
@@ -1048,8 +1050,12 @@ pub(crate) fn run_open_quietly(opts: &OpenOptions) -> (Result<OpenOutcome, OpenE
                 dist,
                 &format!("launch attempt {n} failed at step `{}` (temporary; everything undone; next try in {} s): {}", e.step, delay.as_secs(), e.error),
             );
-            crate::startscreen::status("waiting for Windows");
-            wait_unless_closing(&opts.control, delay)
+            // ONE start-screen line, updated in place for every retry
+            crate::startscreen::wait(&format!("waiting for Windows, trying again ({})", n + 1));
+            let t_wait = std::time::Instant::now();
+            let go_on = wait_unless_closing(&opts.control, delay);
+            crate::quiet::log_line(dist, &format!("waited {} ms before try {}", t_wait.elapsed().as_millis(), n + 1));
+            go_on
         },
     )
 }
