@@ -43,6 +43,8 @@ pub mod netcheck;
 pub mod netguard;
 pub mod netmode;
 #[cfg(test)]
+mod llamacpp_host_tests;
+#[cfg(test)]
 mod net_tests;
 pub mod netproxy;
 pub mod netutil;
