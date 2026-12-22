@@ -1657,7 +1657,8 @@ fn host_startup_trace() {
     use crate::session::{Session, SessionOptions, teardown_problems};
     use std::io::{BufRead, Write};
 
-    fn med(v: &mut Vec<u128>) -> u128 {
+    type Parts = (Box<dyn Write>, Box<dyn Read + Send>, Box<dyn FnMut()>);
+    fn med(v: &mut [u128]) -> u128 {
         v.sort_unstable();
         v[v.len() / 2]
     }
@@ -1767,7 +1768,7 @@ fn host_startup_trace() {
         for inside in [false, true] {
             let t = Instant::now();
             let init = r#"{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}"#;
-            let (mut stdin, out, kill): (Box<dyn Write>, Box<dyn Read + Send>, Box<dyn Fn()>) = if inside {
+            let (mut stdin, out, mut kill): Parts = if inside {
                 let mut proc = s
                     .spawn_stdio_env(&claude_in, &format!("claude.exe --output-format stream-json --input-format stream-json --verbose {}", xargs.replace("{DBG}", &format!(r"{x}bench-runs\startup\dbg-in.txt"))), &cwd, &in_env)
                     .expect("spawn claude");
@@ -1793,9 +1794,13 @@ fn host_startup_trace() {
                 let (i, o) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
                 let job = KillJob::adopt(&c);
                 (Box::new(i), Box::new(o), Box::new(move || {
-                    if let Some(j) = &job {
-                        j.kill();
+                    match &job {
+                        Some(j) => j.kill(),
+                        None => {
+                            let _ = c.kill();
+                        }
                     }
+                    let _ = c.wait();
                 }))
             };
             let (tx, rx) = std::sync::mpsc::channel::<String>();

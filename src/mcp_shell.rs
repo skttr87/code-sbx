@@ -1607,14 +1607,26 @@ mod tests {
 
     #[test]
     fn a_big_output_is_capped_while_the_command_still_finishes() {
-        // about 3 MiB on stdout
+        // about 3.5 MB on stdout in few, long lines (cmd's per-line cost dominates under load)
+        let line = "0123456789".repeat(100);
         let r = run_command(
             Kind::RunCmd,
-            "for /l %i in (1,1,60000) do @echo 0123456789012345678901234567890123456789012345678901234567890123456789",
+            &format!("for /l %i in (1,1,3500) do @echo {line}"),
             &scratch(),
             Duration::from_secs(120),
         );
-        assert_eq!(r.exit, Some(0), "{:?}", r.spawn_error);
+        assert_eq!(
+            r.exit,
+            Some(0),
+            "timed_out={} elapsed={:?} spawn_error={:?} stdout_bytes={} stderr_bytes={} stderr={:?} killed={:?}",
+            r.timed_out,
+            r.duration,
+            r.spawn_error,
+            r.stdout_bytes,
+            r.stderr_bytes,
+            r.stderr,
+            r.killed
+        );
         assert!(r.stdout_bytes > 3_000_000, "{}", r.stdout_bytes);
         assert!(r.stdout.contains("[output truncated"), "marker present");
         assert!(r.stdout.len() < OUTPUT_CAP + 200);
