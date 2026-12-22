@@ -34,7 +34,7 @@ APACHE_FULL_TEXT_MARKER = "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTR
 APACHE_NAME_RE = re.compile(r"Apache\s+License,\s+Version\s+2\.0", re.IGNORECASE)
 FUTURE_GRANT_HEADING = "## Grant of Future License"
 # SHA-256 of the official FCL-1.0-ALv2 text (CRLF normalised to LF) with only the year and
-# licensor placeholders filled in. This hash changes only when Ihsan approves a new licence text.
+# licensor placeholders filled in. This hash changes only when the maintainer approves a new licence text.
 LICENSE_SHA256 = "9fe5c524c325d9bc247c3b68bea7fcf3bc8ba495ea2706c97ed86d4b4d3d2529"
 APACHE_EXEMPT_DOCS = {"THIRD_PARTY_NOTICES.txt"}
 DOC_FILES = [

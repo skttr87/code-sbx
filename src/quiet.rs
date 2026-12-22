@@ -1,4 +1,4 @@
-//! M015 Step 2: quiet start.
+//! Quiet start.
 //!
 //! A normal user double-clicks code-sbx and it opens. Housekeeping and temporary failures are handled
 //! silently (`data\security.log` only); only a lasting problem shows ONE calm dialog.
@@ -333,7 +333,7 @@ pub fn repaired_something(items: &[crate::cleanup::CleanupItem]) -> bool {
     items.iter().any(|i| matches!(i.state, ItemState::Removed | ItemState::RemovedUnverified))
 }
 
-/// Before every start: the safe `cleanup-host` repairs (crash recovery of the H19 ACE, stale drive mappings and
+/// Before every start: the safe `cleanup-host` repairs (crash recovery of the session-station ACE, stale drive mappings and
 /// labels, stale crash files). Nothing is printed; findings go to `data\security.log`. The AppContainer profile
 /// and `host-changes.log` are never touched. While a session holds the lock nothing is repaired (the launch
 /// itself then refuses).

@@ -1,4 +1,4 @@
-//! `code-sbx report [--isolation]` (M011 Step 8, 3a): one redacted text file in `data\` that a tester reads
+//! `code-sbx report [--isolation]`: one redacted text file in `data\` that a tester reads
 //! and attaches to a GitHub issue.
 //!
 //! Content: code-sbx version and commit, Windows build, the class of the install path (not the path), the

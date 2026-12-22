@@ -1,4 +1,4 @@
-//! M011 Step 5: where the code-sbx folder lives. Refuses network locations and system folders, warns for
+//! Where the code-sbx folder lives. Refuses network locations and system folders, warns for
 //! OneDrive-synced folders and very long paths. The decision is a pure function over strings so it is
 //! tested without a real network drive.
 

@@ -763,7 +763,7 @@ pub fn stamp_dist_acls(dist_root: &Path, ac_sid: &OwnedSid) -> Result<(), String
 /// The dist folders with their own policy above (never stamped here).
 const POLICY_DIRS: [&str; 3] = ["workspace", "tools", "data"];
 
-/// H4: the only dist-root items that get the host-only DACL (lower case): the exe, the config, the
+/// The only dist-root items that get the host-only DACL (lower case): the exe, the config, the
 /// branding and download cache folders and the files the release package ships (scripts\package.py).
 /// Anything else in the root is left alone.
 const ROOT_ITEMS: [&str; 15] = [
@@ -809,7 +809,7 @@ fn check_dist_root(dist_root: &Path) -> Result<String, String> {
     Ok(canon)
 }
 
-/// H4 (shared PC): the dist root itself and the allow-listed items in it (`ROOT_ITEMS`; for the two
+/// On a shared PC: the dist root itself and the allow-listed items in it (`ROOT_ITEMS`; for the two
 /// folders also everything inside them) get a protected DACL with only the current user, SYSTEM and
 /// Administrators (full control), so another local user cannot replace the exe, plant a DLL beside
 /// it, edit the config or swap a cached archive. Unknown items are left alone (one line names how

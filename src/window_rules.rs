@@ -1,5 +1,5 @@
-//! Pure rules of the code-sbx window (M009 Step 4a): which URLs the window may show, the browser
-//! arguments, the H22 external-link validation and the webview-host (S26g) routing. No COM, no windows;
+//! Pure rules of the code-sbx window: which URLs the window may show, the browser
+//! arguments, the external-link validation and the webview-host routing. No COM, no windows;
 //! everything here is unit-tested without WebView2.
 
 use std::net::Ipv4Addr;
@@ -10,7 +10,7 @@ use crate::reh_patch::{WEBVIEW_PRE_DIR, WEBVIEW_PRE_FILES, verify_webview_pre_fi
 
 pub const AUMID: &str = "Ihsan.CodeSbx.App";
 pub const WINDOW_TITLE: &str = "code-sbx";
-/// Request filter of the webview hosts (S26g).
+/// Request filter of the webview hosts.
 pub const CDN_FILTER: &str = "https://*.vscode-cdn.net/*";
 pub const MAX_EXTERNAL_URL: usize = 4096;
 /// COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND of a webview-host mapping: DENY_CORS (2). With DENY (0) the mapping
@@ -128,7 +128,7 @@ pub fn assert_no_remote_debugging(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-// ------------------------------------------------------------------ H22 external links
+// ------------------------------------------------------------------ external links
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalLink {
@@ -263,7 +263,7 @@ fn ascii_host(host: &str) -> Option<String> {
     Some(labels.join("."))
 }
 
-/// H22: `https://` only; no credentials, control characters, whitespace, backslash, loopback or numeric
+/// `https://` only; no credentials, control characters, whitespace, backslash, loopback or numeric
 /// host forms, no webview host, at most 4 KB, non-ASCII only in the host (shown and opened as punycode).
 /// Returns the host for the confirmation dialog.
 pub fn validate_external_url(url: &str) -> Result<ExternalLink, &'static str> {
@@ -361,7 +361,7 @@ pub fn confirm_text(host: &str) -> String {
     confirm_text_for(LinkSource::Page, host, None)
 }
 
-// ------------------------------------------------------------------ S26g webview hosts
+// ------------------------------------------------------------------ webview hosts
 
 /// (file name, Content-Type) in the order of `WEBVIEW_PRE_FILES`.
 pub const CDN_CONTENT_TYPES: [&str; 3] = ["text/html; charset=utf-8", "text/html; charset=utf-8", "text/javascript"];

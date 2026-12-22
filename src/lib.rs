@@ -138,7 +138,7 @@ pub fn system32_dir() -> std::path::PathBuf {
     }
 }
 
-/// `<System32>\WindowsPowerShell\v1.0\powershell.exe` by full path (H4: no bare-name search that
+/// `<System32>\WindowsPowerShell\v1.0\powershell.exe` by full path (no bare-name search that
 /// would look in the exe's folder first).
 pub fn system_powershell() -> std::path::PathBuf {
     system32_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe")
@@ -250,7 +250,7 @@ pub fn join_win32_args(args: &[&str]) -> String {
 
 /// F11: the hidden subcommands that legitimately run inside the sandbox from a staged copy (the probe copy
 /// `tools\code-sbx-probe.exe`): the isolation probe and its OLE clipboard child, the loopback relay, the `sbx-shell` MCP
-/// server, and (M012 Step 1A) the network proxy and its launch check.
+/// server, and the network proxy and its launch check.
 /// The link helpers (`tools\link\code-sbx-open.exe`, `rundll32.exe`) dispatch by file name before any
 /// subcommand is looked at. There are no other in-sandbox subcommands.
 pub const IN_SANDBOX_SUBCOMMANDS: [&str; 6] = [

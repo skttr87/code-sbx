@@ -1,9 +1,9 @@
-//! The in-sandbox relay (M009 Step 3): the hidden `code-sbx __relay <pipe name>` subcommand, started
+//! The in-sandbox relay: the hidden `code-sbx __relay <pipe name>` subcommand, started
 //! as a Session background process from the staged `tools\code-sbx-probe.exe` copy.
 //!
 //! It serves a named pipe in the container namespace (`\\.\pipe\LOCAL\<name>`). For each connection
 //! the host sends one line, `CONNECT 127.0.0.1:<port>` or `CONNECT [::1]:<port>`; the relay connects to
-//! that port on loopback INSIDE the sandbox (same-sandbox loopback works, S26a) and pumps bytes both
+//! that port on loopback INSIDE the sandbox (same-sandbox loopback works) and pumps bytes both
 //! ways. The address is one of two constants, only the port comes from the line. Only the host side
 //! (the tunnel) is meant to talk to it, and the tunnel verifies that the pipe server is a job process.
 

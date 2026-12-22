@@ -6,7 +6,7 @@
 //! 0xC0000008 (STATUS_INVALID_HANDLE): git's builtin tail `fclose(stdout)` closes the console handle, then an
 //! atexit handler (`reset_std_console`, compat/winansi.c) calls `SetConsoleMode` on that closed handle through
 //! `GetStdHandle(STD_OUTPUT_HANDLE)`; AppContainer processes run with strict handle checks, so it raises.
-//! Measured (knowledge.md, section 1): when `STARTUPINFO.hStdOutput` (the handle the atexit handler uses) and CRT fd 1
+//! Measured: when `STARTUPINFO.hStdOutput` (the handle the atexit handler uses) and CRT fd 1
 //! (the handle `fclose(stdout)` closes) are two DIFFERENT duplicates of the console handle, git exits 0.
 //!
 //! `tools\gitshim\git.exe` is a copy of code-sbx.exe (sandbox read/execute only) dispatched by its file name and

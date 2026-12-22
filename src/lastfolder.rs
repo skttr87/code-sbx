@@ -1,4 +1,4 @@
-//! The folder the IDE had open when the window closed (M009 acceptance fix 4).
+//! The folder the IDE had open when the window closed.
 //!
 //! The window reports the URL of the IDE page (`?folder=/x:/prj1` or `?workspace=/x:/a.code-workspace`).
 //! Everything read from that URL is untrusted page data: it is decoded, checked component by component

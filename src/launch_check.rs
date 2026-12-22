@@ -1,4 +1,4 @@
-//! Launch self-test pieces (M008 Step 6a; rules section 2.4, fail closed).
+//! Launch self-test pieces (fail closed).
 //!
 //! Host side: `AccessCheck` with the restricted sandbox token on `WinSta0`, `WinSta0\Default` and
 //! our station. In-sandbox side: the result line printed by the hidden `code-sbx __probe`
@@ -16,13 +16,13 @@ use windows_sys::Win32::Security::{
 use crate::desktop::{Station, security_descriptor, winsta0_descriptors};
 use crate::{OwnedHandle, last_win32_error};
 
-/// Rights the sandbox must have on our station after the H19 ACE (S23).
+/// Rights the sandbox must have on our station after the session-station ACE.
 pub const STATION_EXPECTED: u32 = 0x0002_0026;
 /// Object-specific bits of a window station / desktop (everything but the standard rights).
 const STATION_SPECIFIC: u32 = 0x3FF;
 /// ACCESSCLIPBOARD | ACCESSGLOBALATOMS: the ALL APPLICATION PACKAGES default on every station.
 /// The sandbox job limits READCLIPBOARD and GLOBALATOMS (UI limits 0xFF) neutralise exactly
-/// these two, and the real `OpenWindowStationW("WinSta0")` still fails (S23, probe).
+/// these two, and the real `OpenWindowStationW("WinSta0")` still fails.
 const STATION_NEUTRALISED: u32 = 0x4 | 0x20;
 const DESKTOP_SPECIFIC: u32 = 0x1FF;
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;

@@ -1,7 +1,7 @@
 //! Token-usage benchmark: Claude Code inside code-sbx ("in") against the same CLI on the plain host ("out").
 //!
 //! The benchmark itself is the `#[ignore]` host test `host_bench_claude_tokens` (it needs a logged-in Claude on both
-//! sides, uses Ihsan's usage and takes a long time). The parts that need no login (prompt list, env switches, run
+//! sides, uses the tester's usage and takes a long time). The parts that need no login (prompt list, env switches, run
 //! order, result parsing, summary, results file) are ordinary unit tests.
 //!
 //! Layout (all under the project):
@@ -84,7 +84,7 @@ enum RgArm {
     BuiltinCfg,
 }
 
-/// The ripgrep config the `builtin-cfg` arm uses (milestone_027 Step 0 arm C).
+/// The ripgrep config the `builtin-cfg` arm uses (arm C of the benchmark).
 const RG_CONFIG: &str = "--max-columns=300\n--max-columns-preview\n";
 
 impl RgArm {
@@ -243,7 +243,7 @@ fn done_search_i(result: &str) -> bool {
         })
 }
 
-/// The Step 2 candidate lines of milestone_027.md (appended to the rendered Claude rules for the `step2` arm).
+/// The step-2 candidate lines (appended to the rendered Claude rules for the `step2` arm).
 const STEP2_LINES: &str = "- PowerShell 5.1: chain commands with `;`, not `&&`.\n\
 - Call `curl.exe`, not `curl` or Invoke-WebRequest.\n\
 - Search with `rg`. rg exit code 1 means no matches, not an error.\n\

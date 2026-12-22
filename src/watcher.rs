@@ -1,10 +1,10 @@
-//! M010 Step 2 (rules row H26): the watcher, LOG-ONLY.
+//! The watcher, LOG-ONLY.
 //!
 //! Code inside the sandbox can make Windows show a system box (MB_SERVICE_NOTIFICATION, NtRaiseHardError,
 //! fail-fast, the PowerShell `Start-Process -Wait` crash) on the user's real desktop. The watcher notices
 //! such boxes and says which sandbox program raised them. It never touches a box (no WM_CLOSE, no kill),
 //! never shows anything, and is not a security boundary: if it cannot start, the session runs anyway.
-//! (Only the Step 5 sink in `offender.rs` acts, and only on an attributed box.)
+//! (Only the sink in `offender.rs` acts, and only on an attributed box.)
 //!
 //! Threads (both block, nothing polls while idle):
 //! - hook thread: out-of-context `SetWinEventHook` (EVENT_OBJECT_DESTROY..HIDE, no DLL injection) with its
@@ -13,13 +13,13 @@
 //!   programs are never looked at. Accepted boxes go to the worker as plain messages.
 //! - worker thread: `recv()` on a channel; with a decision pending it waits only until the deadline.
 //!
-//! Attribution (S31 rule v2, measured 93/93 correct, 0 of 22 host boxes attributed): a candidate is a job
+//! Attribution (rule v2, measured 93/93 correct, 0 of 22 host boxes attributed): a candidate is a job
 //! thread in state Waiting with wait reason WrLpcReply (17) whose wait started at most 50 ms before the show
 //! event (`WaitTime` counts 15.625 ms kernel ticks); the candidate must still be in the SAME wait ~220 ms
 //! later; exactly one survivor = "attributed", else "unattributed". When the box closes, the wait of an
 //! attributed candidate must have ended within 50 ms of the close = "confirmed".
 //!
-//! Step 3 (badge, banner) and Step 5 (end repeat offenders) use [`WatchEvent`] through the [`Sink`] callback
+//! The badge, the banner and the offender sink use [`WatchEvent`] through the [`Sink`] callback
 //! of [`WatcherConfig`]. The sink runs on the worker thread: keep it short. The log only records.
 
 use std::cell::RefCell;
@@ -59,7 +59,7 @@ const CONFIRM_STEP: Duration = Duration::from_millis(4);
 /// At most this many boxes waiting for their decision / tracked as open (bursts are logged, not checked).
 const MAX_PENDING: usize = 16;
 const MAX_OPEN: usize = 64;
-/// Longest box text kept (H26).
+/// Longest box text kept.
 pub const MAX_TEXT_CHARS: usize = 200;
 
 const WAIT_STATE: u32 = 5;
@@ -492,7 +492,7 @@ pub fn is_session_box(p: &dyn WindowProbe, hwnd: isize, csrss_pid: u32) -> bool 
 struct RealProbe;
 
 /// The window is still a dialog owned by the session's csrss.exe (a reused handle value is not enough).
-/// Step 5 asks this right before it closes an attributed box.
+/// The offender sink asks this right before it closes an attributed box.
 pub(crate) fn is_live_session_box(hwnd: isize, csrss_pid: u32) -> bool {
     (unsafe { IsWindow(hwnd as HWND) }) != 0 && is_session_box(&RealProbe, hwnd, csrss_pid)
 }
@@ -900,7 +900,7 @@ fn window_text(h: HWND) -> String {
     if n > 0 { String::from_utf16_lossy(&b[..(n as usize).min(b.len())]) } else { String::new() }
 }
 
-/// Title and static texts of ONE box that has already been attributed (H26). Nothing else is read.
+/// Title and static texts of ONE box that has already been attributed. Nothing else is read.
 fn read_box_text(hwnd: isize) -> String {
     let h = hwnd as HWND;
     if unsafe { IsWindow(h) } == 0 {

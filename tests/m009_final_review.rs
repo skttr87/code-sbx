@@ -1,4 +1,4 @@
-//! M009 final review F11: a staged copy of the exe (`dist\tools\code-sbx-probe.exe`, `dist\tools\link\*`)
+//! Final review: a staged copy of the exe (`dist\tools\code-sbx-probe.exe`, `dist\tools\link\*`)
 //! runs only the in-sandbox subcommands; every other subcommand is refused with a clear error and a
 //! non-zero exit code.
 
@@ -87,7 +87,7 @@ fn m009_staged_copies_refuse_every_subcommand_except_the_in_sandbox_ones() {
     assert!(out.contains("code-sbx"), "{out}");
 }
 
-/// M011 Step 4: `code-sbx log` lists the logs and prints the end of security.log (`--all`: all of it),
+/// `code-sbx log` lists the logs and prints the end of security.log (`--all`: all of it),
 /// read-only, with or without a session; it is in `--help`.
 #[test]
 fn m011_log_command_prints_the_log_places_and_the_end_of_security_log() {
@@ -139,7 +139,7 @@ fn rva_to_off(b: &[u8], pe: usize, rva: usize) -> usize {
     panic!("rva {rva:#x} is in no section");
 }
 
-/// M011 H4 (DLL planting): the PE load config of code-sbx.exe carries DependentLoadFlags = 0x800
+/// DLL planting: the PE load config of code-sbx.exe carries DependentLoadFlags = 0x800
 /// (LOAD_LIBRARY_SEARCH_SYSTEM32), and a copy with a non-DLL file named like each of its imports beside
 /// it still starts: the planted files are never loaded (without the flag the start fails with
 /// STATUS_INVALID_IMAGE_NOT_MZ). Nothing is executed from the planted files (they are not images).

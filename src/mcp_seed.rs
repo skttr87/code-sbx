@@ -1,4 +1,4 @@
-//! Seeding of the `sbx-shell` MCP server for Antigravity (M009 Step 6b), done at every launch
+//! Seeding of the `sbx-shell` MCP server for Antigravity, done at every launch
 //! before the IDE server starts:
 //!
 //! * `sandbox-home\.gemini\config\mcp_config.json`: only `mcpServers.sbx-shell` is added or
@@ -7,7 +7,7 @@
 //!   left untouched and a warning is returned. Antigravity's `config.json` is never touched.
 //! * `sandbox-home\.gemini\GEMINI.md`: the global rule text inside a marked block; only that block
 //!   is replaced, user text around it stays. Antigravity reads `~/.gemini/GEMINI.md` as a global
-//!   rule (vendor changelog inside agy.exe, see knowledge §3). Since M010 Step 7b the block is the
+//!   rule (vendor changelog inside agy.exe). The block is now the
 //!   combined `code-sbx` block of `agent_env` (sbx-shell rule first, environment facts when switched
 //!   on); the old `code-sbx:sbx-shell` block is migrated in place. The Claude Code facts file is
 //!   seeded in the same call.
@@ -29,7 +29,7 @@ Pass cwd as the project folder.";
 /// The same idea for the tool descriptions (the tool is, by definition, available there).
 pub const TOOL_NOTE: &str = "Run every shell command with this tool (`run` = PowerShell, `run_cmd` = cmd) instead of the \
 built-in command runner, which cannot work inside this code-sbx sandbox. Pass cwd as the project folder.";
-/// Markers of the separate sbx-shell block written up to M010 Step 7a (migrated by `agent_env`).
+/// Markers of the separate sbx-shell block written by earlier versions (migrated by `agent_env`).
 pub const BLOCK_BEGIN: &str = "<!-- code-sbx:sbx-shell begin -->";
 pub const BLOCK_END: &str = "<!-- code-sbx:sbx-shell end -->";
 

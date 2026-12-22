@@ -1,7 +1,7 @@
-//! Sandbox session orchestrator (M008 Step 6a).
+//! Sandbox session orchestrator.
 //!
-//! Setup order: recovery (H19 station, stale drive/label) -> profile (H1) and grants -> workspace
-//! drive + label (H16/H20) -> station/H19 + our desktop (H17/H19) -> job -> launch self-test ->
+//! Setup order: recovery (station ACE, stale drive/label) -> profile and grants -> workspace
+//! drive + label -> station ACE + our desktop -> job -> launch self-test ->
 //! the user's process. Every stage that changes the host registers its undo step on an
 //! [`UndoStack`]; the stack runs in reverse order on `teardown()`, on drop (error path;
 //! a panic aborts the release build, the next launch or `cleanup-host` repairs) and failures are
@@ -426,7 +426,7 @@ fn run_captured(
     Ok((code, String::from_utf8_lossy(&data).into_owned()))
 }
 
-// ------------------------------------------------------------------ network layer (M012 Step 1A)
+// ------------------------------------------------------------------ network layer
 
 fn duplicate_handle(h: &OwnedHandle) -> Result<OwnedHandle, String> {
     let mut out: HANDLE = null_mut();
@@ -504,7 +504,7 @@ fn net_self_check(e: &CheckEnv, net: &crate::netguard::NetHandle) -> Vec<CheckIt
     }
 }
 
-// ------------------------------------------------------------------ parallel checks (M016)
+// ------------------------------------------------------------------ parallel checks
 
 /// Everything one launch check needs to start a sandbox process, owned (so it can run on its own thread).
 struct CheckEnv {
@@ -685,7 +685,7 @@ pub struct Session {
     token: OwnedHandle,
     ac: OwnedSid,
     lp_desktop: String,
-    /// Raw handle of our desktop, owned by the undo step "H19 ACE and desktop" (valid until teardown).
+    /// Raw handle of our desktop, owned by the undo step "session-station ACE and desktop" (valid until teardown).
     desktop_raw: usize,
     pub(crate) env_block: Vec<u16>,
     pub drive_root: String,
@@ -720,7 +720,7 @@ impl Session {
         (res.map(|(s, ())| s), items)
     }
 
-    /// M016: like [`Session::start_reporting`], and `early` runs on this thread while the launch checks run
+    /// Like [`Session::start_reporting`], and `early` runs on this thread while the launch checks run
     /// in parallel in their own threads. `early` may start only what the [`SpawnCtx`] allows (sandbox
     /// processes of the job); it must not open a window, a bridge, a tunnel or any network path. When every
     /// check passed the session and what `early` returned come back; when one failed, `abort` undoes what
@@ -802,7 +802,7 @@ impl Session {
         crate::launch_timing::record("recover", t_build.elapsed());
         let mut lap = Instant::now();
 
-        // 2. install location (refuses network and system folders), profile (H1) and grants
+        // 2. install location (refuses network and system folders), profile and grants
         crate::install_loc::enforce_install_location(dist)?;
         let consent = if opts.accept_host_changes {
             ConsentMode::AcceptHostChanges
@@ -816,7 +816,7 @@ impl Session {
             heal_project_inheritance(&workspace, &ws_root)?;
         }
         let token = create_restricted_token(&ac)?;
-        // M012 Step 1A: the token's network capability follows the network category (netmode). Set before the
+        // The token's network capability follows the network category (netmode). Set before the
         // first sandbox process; the undo step puts the process-wide default (product token) back.
         let net_plan = crate::netmode::plan();
         if let Some((mode, _)) = &net_plan {
@@ -832,17 +832,17 @@ impl Session {
             env_block = crate::env_block::with_extra_vars(&env_block, &[("GIT_CEILING_DIRECTORIES", &ceiling)]);
         }
         let probe_exe = stage_probe(dist, opts.probe_exe.as_deref())?;
-        // H22 link tools (BROWSER helper + rundll32 shim): copies of the same exe under tools\link
+        // Link tools (BROWSER helper + rundll32 shim): copies of the same exe under tools\link
         crate::link::stage_link_tools(dist, &probe_exe)?;
-        // M010 Step 8: the `cmd` shim (tools\cmdshim\cmd.exe, same exe); on PATH/COMSPEC only with [compat] cmd_shim
+        // The `cmd` shim (tools\cmdshim\cmd.exe, same exe); on PATH/COMSPEC only with [compat] cmd_shim
         crate::cmdshim::stage_cmd_shim(dist, &probe_exe)?;
         // v0.1.6: the git console launcher (tools\gitshim\git.exe, same exe; git-for-windows/git#6618 workaround)
         crate::gitshim::stage_git_shim(dist, &probe_exe)?;
-        // M022 1b: the `npm`/`npx` launchers (tools\npm-bin, same exe); only once setup has installed npm
+        // The `npm`/`npx` launchers (tools\npm-bin, same exe); only once setup has installed npm
         if crate::npmshim::npm_installed(dist) {
             crate::npmshim::stage_npm_launchers(dist, &probe_exe)?;
         }
-        // M011 6b: the bundled Python's product-owned sitecustomize.py (an existing install gets the current file)
+        // The bundled Python's product-owned sitecustomize.py (an existing install gets the current file)
         crate::setup::stage_sitecustomize(&dist.join("tools").join("python"))?;
         // the node preload for sandboxes where NUL is closed to AppContainers (tools\ is RX for the sandbox)
         crate::nul_fallback::stage(dist)?;
@@ -852,7 +852,7 @@ impl Session {
         // 3. workspace drive letter + label
         let mut drive = DriveGuard::map(&workspace, &data_dir, &cfg.drive_letter)?;
         let drive_root = drive.root();
-        // M022 1b: npm cache/prefix on the workspace drive, npmrc in the sandbox home, the global bin folder on PATH
+        // Npm cache/prefix on the workspace drive, npmrc in the sandbox home, the global bin folder on PATH
         env_block = crate::npmshim::with_npm_env(&env_block, dist, &drive_root);
         let root_msg = drive_root.clone();
         undo.push("drive letter and label", move || match drive.teardown() {
@@ -862,8 +862,8 @@ impl Session {
         crate::launch_timing::record("drive", lap.elapsed());
         lap = Instant::now();
 
-        // 4. station (H19) + our desktop (H17)
-        // M015 Step 2 test hook (debug builds only): a transient station failure at this point of the launch
+        // 4. station + our desktop
+        // Test hook (debug builds only): a transient station failure at this point of the launch
         if let Some(e) = crate::quiet::forced_failure("station") {
             return Err(e);
         }
@@ -892,13 +892,13 @@ impl Session {
         undo.push("job", move || terminate_and_drain(&job_for_undo));
         // before the first root: the port thread sets the map on every process of the job
         job.set_nul_map(nul_map);
-        // M4: memory and process limits (the sandbox flags stay), before the first process starts
+        // Memory and process limits (the sandbox flags stay), before the first process starts
         let limits = cfg.limits.resolve(crate::job::physical_memory());
         job.set_limits(&limits)?;
         crate::launch_timing::record("job", lap.elapsed());
         lap = Instant::now();
 
-        // 5b. M012 Step 1A: network broker + in-sandbox proxy (both token modes) and the session proxy variables.
+        // 5b. Network broker + in-sandbox proxy (both token modes) and the session proxy variables.
         // Pushed after the job step, so teardown stops the proxy watchdog before the job is terminated.
         let mut net: Option<crate::netguard::NetHandle> = None;
         if let Some((mode, reason)) = net_plan {
@@ -926,7 +926,7 @@ impl Session {
         crate::launch_timing::record("net start", lap.elapsed());
         crate::launch_timing::record("session", t_build.elapsed());
 
-        // 6. launch self-test, fail closed (M016: the independent checks run at the same time, and what is safe
+        // 6. launch self-test, fail closed (the independent checks run at the same time, and what is safe
         // before their result (the IDE server) starts beside them; the gate below opens only when EVERY item passed)
         crate::startscreen::status("checking isolation"); // earlier steps are done; the IDE server line may join it
         let t_checks = Instant::now();
@@ -952,7 +952,7 @@ impl Session {
             let e = check_env.clone();
             jobs.push(Job { name: "net.check", run: Box::new(move || net_self_check(&e, &h)) });
         }
-        // M015 Step 2 test hook (debug builds only): one open boundary item, as if the probe had read the clipboard
+        // Test hook (debug builds only): one open boundary item, as if the probe had read the clipboard
         if crate::quiet::forced_isolation() {
             jobs.push(Job {
                 name: "probe.clipboard",
@@ -1370,7 +1370,7 @@ impl Session {
         install_ctrl_handler(self.job.handle());
         let ps = crate::system_powershell();
         let cwd = PathBuf::from(&self.drive_root);
-        // M012 Step 1A: PowerShell 5.1 ignores the proxy variables; the prelude gives it the session proxy
+        // PowerShell 5.1 ignores the proxy variables; the prelude gives it the session proxy
         let cmdline = if self.net.is_some() {
             format!("powershell.exe -NoLogo -NoExit -Command \"{}\"", crate::netcheck::PS_PROXY_PRELUDE)
         } else {

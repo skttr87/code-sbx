@@ -1,4 +1,4 @@
-//! `code-sbx log` (M011 Step 4): where the logs are, their sizes, what they hold and never hold, and the
+//! `code-sbx log`: where the logs are, their sizes, what they hold and never hold, and the
 //! end of `data\security.log` (`--all`: the whole file).
 //!
 //! Read-only: only the file sizes (without following links) and `security.log` itself are read. Nothing is

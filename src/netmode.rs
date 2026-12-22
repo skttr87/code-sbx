@@ -1,15 +1,15 @@
-//! Network mode of a session (M012 Step 1A): which capability set the sandbox token carries.
+//! Network mode of a session: which capability set the sandbox token carries.
 //!
 //! - [`NetMode::Product`]: the shipped token (`internetClient`). Used only when at least one connected network is
 //!   Private or Domain AND NO connected network is Public: there Windows blocks the PC's own subnet for
-//!   `internetClient`, while `privateNetworkClientServer` would open exactly that subnet (S39). With a Public
+//!   `internetClient`, while `privateNetworkClientServer` would open exactly that subnet. With a Public
 //!   network next to a Private one (cafe Wi-Fi + a VPN/Hyper-V adapter) the product token would expose the Public
 //!   LAN fully, so any Public network gives Proxy.
 //! - [`NetMode::Proxy`]: LPAC + `privateNetworkClientServer`, NO `internetClient`. Every direct non-loopback
-//!   connect fails with 10013 on a Public network (S39, S43), so the only way out is the in-sandbox proxy and the
+//!   connect fails with 10013 on a Public network, so the only way out is the in-sandbox proxy and the
 //!   host broker. Same-sandbox loopback keeps working.
 //!
-//! The category comes from `INetworkListManager` (no admin, S40). The proxy env and the broker run in BOTH modes.
+//! The category comes from `INetworkListManager` (no admin). The proxy env and the broker run in BOTH modes.
 //!
 //! **Unknown or error defaults to [`NetMode::Proxy`]** ([`decide`]). Reasoning, by worst case for LAN exposure:
 //! choosing Proxy when the truth is Private exposes only the own subnet to raw-socket programs (other private

@@ -1,6 +1,6 @@
-//! R1 spike (host test, `#[ignore]`): which knobs close the OLE-clipboard-after-ConPTY-focus route WITHOUT LPAC.
-//! Runs `spikes\r1\ole` as the launch probe inside a real session under each token/mitigation variant and prints
-//! its diagnostics. Needs `spikes\r1\ole\target\release\r1-ole.exe`. No assertions: measurement only. Never reads
+//! Host test (`#[ignore]`): which knobs close the OLE-clipboard-after-ConPTY-focus route WITHOUT LPAC.
+//! Runs the `r1` ole probe as the launch probe inside a real session under each token/mitigation variant and prints
+//! its diagnostics. Needs the built `r1-ole.exe`. No assertions: measurement only. Never reads
 //! clipboard data.
 
 use std::path::Path;
@@ -101,7 +101,7 @@ fn alpc_counts(ty: u16) -> std::collections::BTreeMap<usize, i64> {
     m
 }
 
-/// Watches the spike's output file for `MARK pre` / `MARK post` and diffs the per-process ALPC handle counts
+/// Watches the probe's output file for `MARK pre` / `MARK post` and diffs the per-process ALPC handle counts
 /// of the whole system between the two (the server of the clipboard route gains a connection port).
 fn watch_alpc(file: std::path::PathBuf, ty: u16) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {

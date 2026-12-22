@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Automated install checks for a code-sbx release zip on this PC (M011 Step 6a).
+  Automated install checks for a code-sbx release zip on this PC.
 
 .DESCRIPTION
   Unzips the release into .tmp\install-check\ and runs:

@@ -71,7 +71,7 @@ const JOB_KEY: usize = 1;
 const STOP_KEY: usize = 0xDEAD;
 /// Wakes the port thread so it re-reads the usage-log deadline.
 const WAKE_KEY: usize = 0xBEEF;
-/// Interval of the usage line in `data\security.log` while a session runs (M011 Step 1).
+/// Interval of the usage line in `data\security.log` while a session runs.
 pub const USAGE_LOG_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Job accounting for the usage log: no process names, command lines or paths.
@@ -170,7 +170,7 @@ fn log_process_event(shared: &PortShared, event: &str, pid: u32) {
     p.log.log(&format_process_line(&crate::netutil::local_stamp(), event, pid, &image, code));
 }
 
-// ------------------------------------------------------------------ resource limits (M011 Step 2b, audit M4)
+// ------------------------------------------------------------------ resource limits
 
 /// Limits of the session job; 0 = off. Memory in bytes of job commit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

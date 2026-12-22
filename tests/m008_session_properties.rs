@@ -1,6 +1,6 @@
 //! Sandbox properties (file grants, host isolation, job kill) checked on the new session path
 //! (own window station and desktop, one job, drive letter). These replace the property checks
-//! that m002 ran through the old desktop spawn path (removed in M009 Step 5). Host test: run with
+//! that m002 ran through the old desktop spawn path (removed). Host test: run with
 //! `cargo test --test m008_session_properties -- --ignored --test-threads=1 --nocapture`.
 
 use std::fs;

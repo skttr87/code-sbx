@@ -129,7 +129,7 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn main() {
-    // staged link tools (H22): tools\link\rundll32.exe and code-sbx-open.exe dispatch on their file name
+    // staged link tools: tools\link\rundll32.exe and code-sbx-open.exe dispatch on their file name
     if let Some(code) = code_sbx::link::dispatch_by_exe_name() {
         std::process::exit(code);
     }

@@ -1,4 +1,4 @@
-//! File System Access lockdown of the code-sbx window (M009 fix; plan\rules.md section 5.0).
+//! File System Access lockdown of the code-sbx window.
 //!
 //! The File System Access API (`showDirectoryPicker`, `showOpenFilePicker`, `showSaveFilePicker`,
 //! `DataTransferItem.getAsFileSystemHandle`) would give the IDE page (served from the sandbox) read/write
@@ -17,7 +17,7 @@ pub const LAYER_STUBS: &str = "injected-stubs";
 pub const LAYER_PERMISSION: &str = "permission-deny";
 pub const LAYER_PROFILE: &str = "profile-wipe";
 
-/// Extra browser switches (see knowledge.md section 2 for which names took effect).
+/// Extra browser switches (only some of these names took effect).
 pub const BROWSER_SWITCHES: [&str; 1] = ["--disable-blink-features=FileSystemAccessLocal"];
 
 const FSA_SCRIPT: &str = r#"(function () {

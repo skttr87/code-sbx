@@ -1,4 +1,4 @@
-//! M010 Step 4 (rules row H26): close stray GUI windows of sandbox programs on OUR hidden code-sbx desktop.
+//! Close stray GUI windows of sandbox programs on OUR hidden code-sbx desktop.
 //!
 //! A GUI program started inside (`cmd /c notepad`, a `MessageBox` of some tool) creates its window on the
 //! sandbox desktop, where nobody can see it, and the caller that waits for it hangs. This sweeper finds
@@ -401,8 +401,8 @@ mod tests {
 
     /// Real session: `cmd /c winver.exe` (a caller that waits for a GUI program) returns after the sweeper
     /// closed its window (the Store notepad of Windows 11 crashes with 0xC0000005 when it is the FIRST
-    /// packaged program started in a fresh session, also at the Step 4 commit on this machine, so a classic
-    /// program is used; knowledge section 1) (3 s grace, one WM_CLOSE, logged); a windowless console child (PowerShell
+    /// packaged program started in a fresh session, so a classic
+    /// program is used) (3 s grace, one WM_CLOSE, logged); a windowless console child (PowerShell
     /// sleep) is untouched and keeps running; teardown is byte-identical.
     #[test]
     #[ignore = "host: hidden GUI window sweeper"]

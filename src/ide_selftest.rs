@@ -1,4 +1,4 @@
-//! IDE checks of `code-sbx self-test --isolation` (M009 Step 6, fail closed).
+//! IDE checks of `code-sbx self-test --isolation` (fail closed).
 //!
 //! Inside the isolation session the whole IDE stack runs once, as in `code-sbx open` (server, relay,
 //! bridge, tunnel, window), with a page probe and a webview-frame probe, and three items are judged:

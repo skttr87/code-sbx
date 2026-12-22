@@ -1,6 +1,6 @@
-//! S40 spike (test only, no product change): a host-side network broker over a named pipe plus an in-sandbox
-//! proxy (`spikes\s40\proxy`), measured in a real session whose token has no `internetClient` and carries
-//! `privateNetworkClientServer` ("variant 2"). See plan\knowledge.md "Network, pipes, credentials", S40.
+//! Test only, no product change: a host-side network broker over a named pipe plus an in-sandbox
+//! proxy (the `s40` proxy tool), measured in a real session whose token has no `internetClient` and carries
+//! `privateNetworkClientServer` ("variant 2").
 //! The broker copies `tunnel::connect_external` (private) and reuses `tunnel::filter_external`,
 //! `tunnel::ip_not_public`, `tunnel::parse_authority`, `tunnel::LocalAddrs` and `netutil::pump_tcp_pipe`.
 
@@ -25,7 +25,7 @@ use crate::to_wide;
 use crate::tunnel::{LocalAddrs, filter_external, parse_authority};
 
 const IDLE: Duration = Duration::from_secs(60);
-/// Sandbox mask (no FILE_CREATE_PIPE_INSTANCE) and host user mask (keeps 0x4), as the link-opener pipe (knowledge §1).
+/// Sandbox mask (no FILE_CREATE_PIPE_INSTANCE) and host user mask (keeps 0x4), as the link-opener pipe.
 const AC_MASK: u32 = 0x0012_0083;
 const USER_MASK: u32 = 0x0012_019F;
 const REFUSED_PRIVATE: &str = "refused: private address";
@@ -171,7 +171,7 @@ impl Broker {
         Self::start_with_mask(name, ac_sid, user_sid, pid_ok, AC_MASK)
     }
 
-    /// S41: the sandbox ACE mask is a parameter (stock libuv needs more than `AC_MASK` to open the pipe).
+    /// The sandbox ACE mask is a parameter (stock libuv needs more than `AC_MASK` to open the pipe).
     pub(crate) fn start_with_mask(name: &str, ac_sid: &str, user_sid: &str, pid_ok: Box<dyn Fn(u32) -> bool + Send + Sync>, ac_mask: u32) -> Broker {
         let ctx = Arc::new(Ctx {
             log: Mutex::new(Vec::new()),
@@ -290,8 +290,8 @@ fn timed_host(cmd: &mut std::process::Command, n: usize) -> Vec<(i32, u128)> {
         .collect()
 }
 
-/// S40: broker + in-sandbox proxy in a real session with the variant-2 token. Prints the measurement table.
-/// Needs S40_GW (the LAN gateway) and `spikes\s40\proxy\target\release\s40-proxy.exe`, `.tmp\s40\npm`.
+/// Broker + in-sandbox proxy in a real session with the variant-2 token. Prints the measurement table.
+/// Needs S40_GW (the LAN gateway) and the built `s40-proxy.exe`, `.tmp\s40\npm`.
 #[test]
 #[ignore = "host: S40 broker measurement (internet, real session)"]
 fn host_s40_broker_measure() {

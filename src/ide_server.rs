@@ -1,4 +1,4 @@
-//! The VSCodium reh-web server inside the sandbox (M009 Step 2).
+//! The VSCodium reh-web server inside the sandbox.
 //!
 //! `tools\node\node.exe tools\reh\out\server-main.js` runs as a root of the session job (our
 //! desktop, product env, AppContainer token). It listens on a named pipe in the container
@@ -21,7 +21,7 @@ use crate::session::{BackgroundProcess, Session, SpawnCtx};
 use crate::join_win32_args;
 
 /// Node's `realpath` lstats every ancestor (`D:\` ...), which the container may not read; these
-/// flags skip it (S10, S13a). Set for the server only; the patched reh keeps NODE_OPTIONS (H11).
+/// flags skip it. Set for the server only; the patched reh keeps NODE_OPTIONS.
 pub const NODE_OPTIONS: &str = "--preserve-symlinks --preserve-symlinks-main";
 const READY_MARK: &str = "listening";
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -78,7 +78,7 @@ pub fn server_args(p: &ServerPaths, pipe_name: &str) -> Vec<String> {
         "--telemetry-level".into(),
         "off".into(),
         // the server otherwise sets BROWSER=<reh>\bin\helpers\browser.cmd for the extension host and the
-        // terminals (a cmd script that cannot run from a D:\ path in the sandbox); ours (H22) must stay
+        // terminals (a cmd script that cannot run from a D:\ path in the sandbox); ours must stay
         "--without-browser-env-var".into(),
         "--socket-path".into(),
         container_pipe_path(pipe_name),
@@ -121,12 +121,12 @@ impl IdeServer {
     }
 
     /// Like [`start`](Self::start) with extra environment variables for the server and, through it,
-    /// for the terminals and extensions it starts (the H22 link pipe name).
+    /// for the terminals and extensions it starts (the link pipe name).
     pub fn start_with_env(session: &Session, dist_root: &Path, extra_env: &[(&str, &str)]) -> Result<Self, String> {
         Self::start_in(&session.spawn_ctx()?, dist_root, extra_env, &|| {}, &|| false)
     }
 
-    /// [`start_with_env`](Self::start_with_env) for work that runs while the launch checks still run (M016, no
+    /// [`start_with_env`](Self::start_with_env) for work that runs while the launch checks still run (no
     /// [`Session`] yet). `before_spawn` runs right before the server process is created (the launch waits there
     /// for the network check, so the broker's counters see only that check); `cancel` is polled while waiting for
     /// the server to listen and ends the wait early (a launch check failed).
@@ -227,7 +227,7 @@ impl IdeServer {
         self.proc.as_ref().map(|p| p.pid)
     }
 
-    #[allow(dead_code)] // used by the host test; the bridge (Step 3) may use it too
+    #[allow(dead_code)] // used by the host test; the bridge may use it too
     pub(crate) fn process(&self) -> Option<&BackgroundProcess> {
         self.proc.as_deref()
     }

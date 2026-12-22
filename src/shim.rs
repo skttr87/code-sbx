@@ -1,5 +1,5 @@
 //! Shared helper of the sandbox session: the ConPTY engine used by `code-sbx shell`.
-//! (The desktop shims were removed in M009 Step 5.)
+//! (The desktop shims were removed.)
 
 use std::io::Write;
 use std::mem::size_of;

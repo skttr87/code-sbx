@@ -1,4 +1,4 @@
-//! Launch self-check of the network layer (M012 Step 1A), run INSIDE the sandbox like the isolation probe: the
+//! Launch self-check of the network layer, run INSIDE the sandbox like the isolation probe: the
 //! hidden `code-sbx __netcheck <proxy port> <proxy|product>` subcommand of the staged exe prints one
 //! `CODESBX_NETCHECK` line, and the host judges it (fail closed: a missing or odd line is a failed check).
 //!

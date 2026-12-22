@@ -1,6 +1,6 @@
 //! Private NUL device for sandboxes whose NUL is closed to the AppContainer.
 //!
-//! On some PCs the NUL device has no ACE for AppContainers (knowledge.md, "NUL device"), so inside the sandbox
+//! On some PCs the NUL device has no ACE for AppContainers, so inside the sandbox
 //! `CreateFileW("nul")` fails with "Access denied" and cmd `>nul`, Python DEVNULL and every git command break.
 //! Windows resolves `nul` through the process's own DOS device directory (its "device map"). When (and only when)
 //! the host check says NUL is closed to the sandbox token, a session builds:

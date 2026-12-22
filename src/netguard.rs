@@ -1,4 +1,4 @@
-//! The network layer of a session (M012 Step 1A): the host broker, the in-sandbox proxy process and the watchdog
+//! The network layer of a session: the host broker, the in-sandbox proxy process and the watchdog
 //! that restarts the proxy. The session starts one [`NetGuard`] per launch (Proxy and Product mode alike), adds
 //! [`NetHandle::env_vars`] to the session environment, runs the launch self-check (`netcheck.rs`) and stops the
 //! guard at teardown.

@@ -1,4 +1,4 @@
-//! M015 Step 2: the calm start-failure dialog (own window, not `MessageBox` / `TaskDialogIndirect`).
+//! The calm start-failure dialog (own window, not `MessageBox` / `TaskDialogIndirect`).
 //!
 //! Why an own dialog: it renders the same everywhere and can be captured for screenshots. `code-sbx.exe`
 //! carries the Common-Controls v6 manifest dependency, so the standard controls are themed; test binaries

@@ -1,8 +1,8 @@
-//! H11 reh-web patches: exact literal replacement in named files only, SHA-256 checked before
+//! reh-web patches: exact literal replacement in named files only, SHA-256 checked before
 //! (pinned original) and after (pinned patched); any mismatch restores the original bytes and
-//! fails closed. Pins are per VSCodium version (1.143.17232; S12 Q2, S13a).
+//! fails closed. Pins are per VSCodium version (1.143.17232).
 //!
-//! H14 (M009): the webview URL template in `workbench.js` is NOT patched any more (upstream
+//! The webview URL template in `workbench.js` is NOT patched any more (upstream
 //! `https://{{uuid}}.vscode-cdn.net/...` stays). The `server-main.js` CSP `frame-src` literal is
 //! also kept OUT for now; Steps 2/4 confirm whether it is needed with the vscode-cdn route.
 //! `useConptyDll` is a workbench setting (`terminal.integrated.windowsUseConptyDll`), not a JS patch.
@@ -76,7 +76,7 @@ pub const REH_PATCHES: &[PatchSpec<'static>] = &[
     },
 ];
 
-/// The three webview `pre\` files (unmodified upstream bytes) with their pinned SHA-256 for Step 4.
+/// The three webview `pre\` files (unmodified upstream bytes) with their pinned SHA-256.
 pub const WEBVIEW_PRE_DIR: &str = "out/vs/workbench/contrib/webview/browser/pre";
 pub const WEBVIEW_PRE_FILES: &[(&str, &str)] = &[
     (
@@ -202,7 +202,7 @@ pub fn apply_specs(root: &Path, specs: &[PatchSpec]) -> Result<(), String> {
     Ok(())
 }
 
-/// Apply the pinned H11 patches to an extracted reh tree.
+/// Apply the pinned patches to an extracted reh tree.
 pub fn apply_reh_patches(reh_root: &Path) -> Result<(), String> {
     apply_specs(reh_root, REH_PATCHES)
 }
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn upstream_webview_template_is_not_patched() {
-        // No H11 spec touches workbench.js and none introduces a webview URL literal.
+        // No patch spec touches workbench.js and none introduces a webview URL literal.
         for s in REH_PATCHES {
             assert!(!s.rel.contains("workbench.js") && !s.rel.contains("workbench/browser"), "{}", s.rel);
             for e in s.edits {
@@ -359,8 +359,8 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// Real bytes: extract the pinned reh archive (kept by S10 under `.tmp\s10\download`) and run
-    /// the real H11 patch set; also checks the three `pre\` pins and that workbench.js is untouched.
+    /// Real bytes: extract the pinned reh archive (kept under `.tmp\s10\download`) and run
+    /// the real patch set; also checks the three `pre\` pins and that workbench.js is untouched.
     /// Skipped (with a note) when the local archive is not present.
     #[test]
     fn real_reh_archive_patches_to_pinned_hashes() {

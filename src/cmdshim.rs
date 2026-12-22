@@ -1,8 +1,8 @@
-//! `cmd` shim (M010 Step 8, spike S32).
+//! `cmd` shim.
 //!
 //! Inside the sandbox `cmd.exe` ends with 0xC0000005 when it applies a redirection of fd 0-2 and its parent passed
 //! a CRT file-descriptor block (`STARTUPINFO.lpReserved2`, as Node/libuv and MSVC `_spawn` do) whose fd 1 entry is
-//! FOPEN on a non-pipe handle (knowledge.md §1). The shim breaks that chain without touching cmd.exe:
+//! FOPEN on a non-pipe handle. The shim breaks that chain without touching cmd.exe:
 //! `tools\cmdshim\cmd.exe` is a copy of code-sbx.exe (sandbox read/execute only, never writable by the sandbox)
 //! that dispatches on its file name. The sandbox PATH puts `tools\cmdshim` first and `COMSPEC` points at it, so
 //! libuv's PATH search for a bare `cmd.exe`, Node's `exec`/`shell: true` and Python's `shell=True` reach it.
@@ -724,7 +724,7 @@ const V = {windowsVerbatimArguments: true, windowsHide: true};
         })
     }
 
-    /// Host test (M010 Step 8): in a real session the staged shim fixes the cmd crash repros (Python ctypes CRT
+    /// Host test: in a real session the staged shim fixes the cmd crash repros (Python ctypes CRT
     /// blocks, Node spawn/spawnSync/exec with stdio ignore or a file), keeps cmd's quoting, exit codes, nesting
     /// and Ctrl+C, cannot be changed from inside, dies with the job; `[compat] cmd_shim = false` restores the old
     /// PATH/COMSPEC.
@@ -841,7 +841,7 @@ const V = {windowsVerbatimArguments: true, windowsHide: true};
         assert!(o2.to_ascii_lowercase().contains(r"\system32\cmd.exe") && !o2.to_ascii_lowercase().contains(r"\tools\cmdshim"), "{o2}");
     }
 
-    /// S32 reproducer: the real cmd.exe with NUL x3 + a libuv-style CRT block and a redirect; prints the exit codes.
+    /// Reproducer: the real cmd.exe with NUL x3 + a libuv-style CRT block and a redirect; prints the exit codes.
     const S32_CRASH_PY: &str = r#####"
 import ctypes, os, struct, sys
 from ctypes import wintypes as W
@@ -886,7 +886,7 @@ sxe -c \".echo S32-MSVCRT-LOAD; |.; kP 30; !handle 0 1; .echo S32-END-LOAD; g\" 
 sxe -c \".echo S32-FIRST-CHANCE; |.; .lastevent; r; kP 40; .echo S32-END-FIRST; gn\" -c2 \".echo S32-SECOND-CHANCE; |.; .lastevent; .exr -1; r; kP 40; lmv m cmd; !analyze -v; .echo S32-END-SECOND; q\" av\r\n\
 g\r\n";
 
-    /// Set the session job's UI limits and whether DIE_ON_UNHANDLED_EXCEPTION is on (S32 separation, our own job only).
+    /// Set the session job's UI limits and whether DIE_ON_UNHANDLED_EXCEPTION is on (our own job only).
     fn s32_set_job(job: &crate::job::SandboxJob, ui: u32, die: bool) -> Result<(), String> {
         use windows_sys::Win32::System::JobObjects::{
             JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -930,7 +930,7 @@ g\r\n";
         }
     }
 
-    /// Spike S32 measurement driver (does nothing unless `CODESBX_S32` is set): `stack` runs the reproducer under
+    /// Measurement driver (does nothing unless `CODESBX_S32` is set): `stack` runs the reproducer under
     /// cdb (`.tmp\debuggers\x64\amd64`, copied into the workspace) as the grandparent of cmd.exe and prints the
     /// faulting stack (symbols cached in `.tmp\symbols`); `sep` repeats the reproducer with the job's UI limits
     /// 0xFB/0x00 and DIE_ON_UNHANDLED_EXCEPTION on/off (our own station/desktop only).

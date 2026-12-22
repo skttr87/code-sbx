@@ -1,4 +1,4 @@
-//! Host network broker (M012 Step 1A). The sandbox has no direct way out (Proxy mode) or only a filtered one
+//! Host network broker. The sandbox has no direct way out (Proxy mode) or only a filtered one
 //! (Product mode); its in-sandbox proxy (`netproxy.rs`) forwards every request over a named pipe to this broker,
 //! which resolves the name on the HOST, checks every resolved address and only then connects.
 //!
@@ -62,7 +62,7 @@ pub mod proto {
 }
 
 /// Sandbox rights on the pipe: SYNCHRONIZE | READ_CONTROL | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES.
-/// Measured sufficient for the proxy (S40); libuv-based clients need more and are not supported (the proxy is ours).
+/// Measured sufficient for the proxy; libuv-based clients need more and are not supported (the proxy is ours).
 pub const AC_MASK: u32 = 0x0012_0083;
 /// The user (the host process itself, host tests): read/write data and attributes, create instance.
 pub const USER_MASK: u32 = 0x0012_019F;

@@ -1,6 +1,6 @@
-//! S41 spike (test only, no product change): what a ZERO-capability LPAC token (our product LPAC minus
+//! Test only, no product change: what a ZERO-capability LPAC token (our product LPAC minus
 //! internetClient, no privateNetworkClientServer, no lpacClipboard) can still do, and whether the clipboard
-//! service's LPAC refusal is enforced on the server side. Probe exe: `spikes\s41\probe` (std + windows-sys).
+//! service's LPAC refusal is enforced on the server side. Probe exe: the `s41` probe (std + windows-sys).
 //! Host tests are `#[ignore]` (real sessions, internet); run one with
 //! `cargo test --lib host_s41_t1 -- --ignored --nocapture` after `cargo build` (bin) and building the probe.
 //! Never calls a clipboard method, never requests IDataObject or clipboard data.
@@ -20,7 +20,7 @@ use crate::s40_tests::{Broker, connect_external, one_line};
 use crate::session::{Session, SessionOptions, teardown_problems};
 use crate::tunnel::LocalAddrs;
 
-/// Sandbox ACE mask of the S40 broker pipe (no FILE_CREATE_PIPE_INSTANCE).
+/// Sandbox ACE mask of the broker pipe (no FILE_CREATE_PIPE_INSTANCE).
 const AC_MASK: u32 = 0x0012_0083;
 /// Host user mask, also granted to the sandbox in the "wide" variant (stock libuv needs it).
 const WIDE_MASK: u32 = 0x0012_019F;
@@ -260,7 +260,7 @@ fn ping_server(l: uds::Sock, stop: Arc<AtomicBool>) -> Vec<String> {
     ev
 }
 
-/// Minimal SOCKS5 (no auth, CONNECT only) over AF_UNIX that forwards to the S40 broker policy
+/// Minimal SOCKS5 (no auth, CONNECT only) over AF_UNIX that forwards to the broker policy
 /// (`connect_external`: DNS on the host, private/loopback/link-local/CGNAT refused).
 struct Relay {
     stop: Arc<AtomicBool>,
@@ -362,7 +362,7 @@ fn socks_conn(c: uds::Sock, local: &LocalAddrs, log: &Mutex<Vec<String>>, connec
 // ---------------------------------------------------------------- helpers
 
 /// The clipboard user service's COM ALPC port (`OLE<hex>`), read-only like R1: pid from Win32_Service, then
-/// `spikes\r1\peek` (names ALPC handles of a same-user process). `S41_OLE` overrides.
+/// The `r1` peek tool (names ALPC handles of a same-user process). `S41_OLE` overrides.
 fn discover_ole_endpoint() -> String {
     if let Ok(v) = std::env::var("S41_OLE") {
         return v;
@@ -607,7 +607,7 @@ fn host_s41_t4_ssh() {
     r.run(Tok::Zero, "T4 helper alone -> github.com 22 (banner expected, stdin closed, 15 s cap)", &r.probe, &["pipehelper", "github.com", "22"], 15, &env);
     r.run(Tok::Zero, "T4 helper alone -> ssh.github.com 443 (banner expected; port 22 may be blocked by the network)", &r.probe, &["pipehelper", "ssh.github.com", "443"], 15, &env);
     r.run(Tok::Zero, "T4 helper alone -> LAN gateway 22 (refusal expected, exit 5)", &r.probe, &["pipehelper", &gw, "22"], 30, &env);
-    // is ssh itself runnable under the other tokens? (S25b/S40: ssh -V exits 255 silently under the product token)
+    // is ssh itself runnable under the other tokens? (ssh -V exits 255 silently under the product token)
     for (name, exe) in &sshs {
         for (tok, tn) in [(Tok::Product, "product LPAC"), (Tok::NonLpac, "non-LPAC AC")] {
             r.run(tok, &format!("T4 control {name} ssh -V under {tn}"), exe, &["-V"], 30, &[]);
@@ -644,7 +644,7 @@ fn host_s41_t4_ssh() {
 // ---------------------------------------------------------------- T5
 
 const SHIM_JS: &str = r#"'use strict';
-// S41: redirect net.Socket.connect to the broker pipe (S40 frame protocol).
+// Redirect net.Socket.connect to the broker pipe (the broker's frame protocol).
 // S41_MODE=proxy (default): only the fake proxy 127.0.0.1:38417; the HTTP CONNECT text is turned into a frame.
 // S41_MODE=direct: every TCP connect (host:port) becomes a frame, the app then talks to the target transparently.
 const net = require('net');

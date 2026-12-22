@@ -31,7 +31,7 @@ fn is_explorer_launched() -> bool {
     console_process_count() <= 1
 }
 
-/// Hidden argument of the detached re-launch (M011 6b). Added last, stripped in `main`.
+/// Hidden argument of the detached re-launch. Added last, stripped in `main`.
 pub const DETACHED_ARG: &str = "--code-sbx-detached";
 
 /// Removes the detached marker from `args` (program name included); returns whether it was there.
@@ -82,7 +82,7 @@ pub fn relaunch_detached(args: &[String]) -> bool {
 }
 
 /// An error for the user: stderr, and a message box when there is no console to show it
-/// (the detached start, M011 6b).
+/// (the detached start).
 pub fn notify_error(text: &str) {
     eprintln!("{text}");
     if console_process_count() == 0 {
@@ -162,7 +162,7 @@ pub(crate) fn append_host_change(log_path: &Path, kind: &str, target: &str, deta
     Ok(())
 }
 
-/// What the consent step does (M015 Step 2).
+/// What the consent step does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsentAction {
     /// `host-changes.log` already records the profile: nothing to ask or write.

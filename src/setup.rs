@@ -95,7 +95,7 @@ fn resolve_or_download(
     Ok(target)
 }
 
-/// The product-owned `Lib\sitecustomize.py` of the bundled Python (M005: 0o700 temp folders; M011 6b:
+/// The product-owned `Lib\sitecustomize.py` of the bundled Python (0o700 temp folders;
 /// multiprocessing pipe names under `LOCAL\`). Read-only for the sandbox (tools\ is RX), applies in venvs too.
 pub const SITECUSTOMIZE_PY: &str = include_str!("../assets/sitecustomize.py");
 
@@ -180,7 +180,7 @@ fn install_mingit(dist_root: &Path, archive: &Path) -> Result<(), String> {
 }
 
 /// Verify the archive hash, extract the busybox MinGit to `tools\git` and create the runtime
-/// `ucrt64\bin\sh.exe` (a byte copy of busybox.exe, never bundled; S24).
+/// `ucrt64\bin\sh.exe` (a byte copy of busybox.exe, never bundled).
 pub(crate) fn install_mingit_core(dist_root: &Path, archive: &Path) -> Result<(), String> {
     let tools_dir = dist_root.join("tools");
     let staging_root = tools_dir.join(".staging").join("git_extract");
@@ -336,7 +336,7 @@ fn lock_for_setup() -> Result<crate::session::SessionLock, String> {
     })
 }
 
-/// Install our pinned `node.exe` to `tools\node\` (H10). `tools\` already carries the sandbox RX
+/// Install our pinned `node.exe` to `tools\node\`. `tools\` already carries the sandbox RX
 /// ACE with (OI|CI), so the new folder inherits it. The pinned Node `LICENSE` is installed next
 /// to `node.exe` as `tools\node\LICENSE` (hash-checked before and after the copy).
 pub(crate) fn install_node(
@@ -356,7 +356,7 @@ pub(crate) fn install_node(
     replace_dir(&staged, &dist_root.join("tools").join("node"))
 }
 
-/// Verify the npm tarball, extract it and install its `package\` folder as `tools\npm\` (M022 1b). The folder
+/// Verify the npm tarball, extract it and install its `package\` folder as `tools\npm\`. The folder
 /// inherits the sandbox RX grant of `tools\`; the sandbox never writes there (npm's cache and prefix live on the
 /// workspace drive). Nothing is changed when the tarball is wrong or lacks `bin\npm-cli.js` / `bin\npx-cli.js`.
 pub(crate) fn install_npm(dist_root: &Path, archive: &Path) -> Result<(), String> {
@@ -386,7 +386,7 @@ fn install_npm_pinned(dist_root: &Path, archive: &Path, sha256: &str) -> Result<
     r
 }
 
-/// Verify, extract and patch the reh-web tree into `tools\reh\` (H11). Fails closed: the tree is
+/// Verify, extract and patch the reh-web tree into `tools\reh\`. Fails closed: the tree is
 /// only moved into place after every pinned patch and the three `pre\` pins verified.
 pub(crate) fn install_reh(dist_root: &Path, archive: &Path) -> Result<(), String> {
     let staged = fresh_staging(dist_root, "reh")?;
@@ -412,7 +412,7 @@ pub(crate) fn install_reh(dist_root: &Path, archive: &Path) -> Result<(), String
 }
 
 /// Extract only `build\native\x64\WebView2Loader.dll` and its licence from the NuGet package to
-/// `tools\webview2\` (H15). The window side needs no sandbox grant (inherited RX is harmless).
+/// `tools\webview2\`. The window side needs no sandbox grant (inherited RX is harmless).
 pub(crate) fn install_webview2_loader(dist_root: &Path, nupkg: &Path) -> Result<(), String> {
     let pkg_stage = fresh_staging(dist_root, "webview2_pkg")?;
     let out_stage = fresh_staging(dist_root, "webview2")?;
@@ -574,7 +574,7 @@ mod ide_component_tests {
         assert!(stage_sitecustomize(&py).unwrap());
         assert_eq!(fs::read(&p).unwrap(), SITECUSTOMIZE_PY.as_bytes());
         assert!(!stage_sitecustomize(&py).unwrap(), "unchanged: not rewritten");
-        // an older or edited file is replaced (the M005 file had only the mkdir part)
+        // an older or edited file is replaced (the first version had only the mkdir part)
         fs::write(&p, "import nt\n").unwrap();
         assert!(stage_sitecustomize(&py).unwrap());
         assert_eq!(fs::read(&p).unwrap(), SITECUSTOMIZE_PY.as_bytes());
@@ -692,7 +692,7 @@ mod ide_component_tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// Offline end-to-end with the local spike copies (skipped when absent).
+    /// Offline end-to-end with the local copies (skipped when absent).
     #[test]
     fn installs_from_local_spike_files() {
         let cwd = std::env::current_dir().unwrap();

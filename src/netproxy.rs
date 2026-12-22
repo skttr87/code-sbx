@@ -1,4 +1,4 @@
-//! The in-sandbox proxy (M012 Step 1A): the hidden `code-sbx __netproxy <pipe path> <port>` subcommand, started as
+//! The in-sandbox proxy: the hidden `code-sbx __netproxy <pipe path> <port>` subcommand, started as
 //! a Session background process from the staged `tools\code-sbx-probe.exe` copy (like the relay).
 //!
 //! It listens on 127.0.0.1 only (port 0 = chosen by the OS, printed as `listening 127.0.0.1:<port>`), speaks HTTP

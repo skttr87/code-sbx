@@ -1,7 +1,7 @@
-//! S42 spike (test only, no product change): do the REAL agents (Claude Code native binary, Antigravity agy) and the
-//! IDE CLIs work through the S40 design (LPAC + privateNetworkClientServer, no internetClient, in-sandbox proxy on
+//! Test only, no product change: do the REAL agents (Claude Code native binary, Antigravity agy) and the
+//! IDE CLIs work through the broker design (LPAC + privateNetworkClientServer, no internetClient, in-sandbox proxy on
 //! 127.0.0.1:38417 -> pipe -> host broker)? Runs inside the test copy `.tmp\m009-accept` with its own sandbox home
-//! (existing logins; this file never opens a credential or state file). Reuses the S40 broker.
+//! (existing logins; this file never opens a credential or state file). Reuses the broker of `s40_tests`.
 //! Host tests are `#[ignore]` (real session, internet, real agent calls); run one with
 //! `cargo test --lib host_s42_t1_t4 -- --ignored --nocapture` after `cargo build` (bin).
 //! Variants: (a) token V2 (LPAC, no internetClient, + privateNetworkClientServer) + broker + proxy env,
@@ -19,7 +19,7 @@ use crate::s40_tests::{Broker, one_line};
 use crate::session::{BackgroundProcess, Session, SessionOptions, teardown_problems};
 
 const PROXY_PORT: u16 = 38417;
-/// Sandbox mask of the broker pipe (no FILE_CREATE_PIPE_INSTANCE), as S40.
+/// Sandbox mask of the broker pipe (no FILE_CREATE_PIPE_INSTANCE), as in `s40_tests`.
 const AC_MASK: u32 = 0x0012_0083;
 const NODE_OPTS: &str = "--preserve-symlinks --preserve-symlinks-main";
 pub(crate) const PROMPT: &str = "Reply with the single word OK";
@@ -158,7 +158,7 @@ impl Rig {
         vec![("HTTPS_PROXY", &self.px), ("HTTP_PROXY", &self.px), ("https_proxy", &self.px), ("http_proxy", &self.px), ("NO_PROXY", ""), ("no_proxy", "")]
     }
 
-    /// The in-sandbox proxy (V2 token, as S40); restarted when it has exited.
+    /// The in-sandbox proxy (V2 token, as in `s40_tests`); restarted when it has exited.
     pub(crate) fn ensure_proxy(&self) {
         if self.bg.borrow().as_ref().is_some_and(|b| b.exit_code().is_none()) {
             return;

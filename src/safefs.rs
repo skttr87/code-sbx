@@ -1,4 +1,4 @@
-//! Host file access under the sandbox home (M009 Step 6b review). The sandbox can write there, so
+//! Host file access under the sandbox home. The sandbox can write there, so
 //! everything the host reads or writes below it is treated as hostile: no path component may be a
 //! reparse point (junction, symlink), a read has a size cap and refuses hard-linked files, a write
 //! goes to a freshly created, randomly named temp file (`create_new`) that replaces the target by

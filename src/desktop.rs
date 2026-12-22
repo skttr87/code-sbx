@@ -1,14 +1,14 @@
-//! Window station, sandbox desktop and the H19 ACE (M008 Step 2; S23/S25 design).
+//! Window station, sandbox desktop and the session-station ACE.
 //!
 //! The sandbox AppContainer needs two things on the session's `Service-0x0-<luid>$` station:
-//! one distinct allow ACE `(A;;0x20002;;;<UserSID>)` (H19) and its own desktop `code-sbx-<hex>`.
+//! one distinct allow ACE `(A;;0x20002;;;<UserSID>)` and its own desktop `code-sbx-<hex>`.
 //! Before the ACE is added, the station's full SDDL and raw DACL bytes are saved in memory and in
 //! per-station crash files (`data\host-state\h19-<station>.sddl` / `.dacl.bin`). Teardown (on drop,
 //! error path; a panic aborts, the next launch or `cleanup-host` repairs) closes the desktop, removes the ACE only when no `code-sbx-*` desktop remains, verifies
 //! the station is byte-identical to the snapshot and only then deletes the crash files.
 //! Only this station's DACL is ever written; WinSta0 is never touched.
 //! Windows itself never creates that station (Chromium based apps do). At launch, when it is missing,
-//! code-sbx creates it the same way (H28): the access list of WinSta0 is copied, never the token's
+//! code-sbx creates it the same way: the access list of WinSta0 is copied, never the token's
 //! default list.
 
 use std::ffi::c_void;
@@ -386,7 +386,7 @@ fn station_removed_by_windows(op_failed: bool, name_listed: bool) -> bool {
     op_failed && !name_listed
 }
 
-/// EnumDesktopsW returns FALSE with no error set for a station that has no desktop at all (S47);
+/// EnumDesktopsW returns FALSE with no error set for a station that has no desktop at all;
 /// that is an empty list, not a failure. Any other FALSE is a failure.
 fn enum_desktops_failed(ret: BOOL, names_empty: bool, last_error: u32) -> bool {
     ret == 0 && !(names_empty && last_error == 0)
@@ -410,7 +410,7 @@ fn object_name(h: HANDLE) -> Result<String, String> {
     Ok(String::from_utf16_lossy(&buf[..n]))
 }
 
-/// H28: create the session station like Chromium based apps do: `CreateWindowStationW(NULL, ...)` with
+/// Create the session station like Chromium based apps do: `CreateWindowStationW(NULL, ...)` with
 /// WinSta0's access list (DACL only, read-only) as the security descriptor. Never NULL attributes and
 /// never the token's default list. Refuses when that list looks unusual or the name is not `wanted`.
 fn create_session_station(dist_root: &Path, wanted: &str) -> Result<Station, String> {
@@ -503,7 +503,7 @@ impl Station {
         })
     }
 
-    /// Launch path only (H28): open the session's station; when it is missing, create it the way
+    /// Launch path only: open the session's station; when it is missing, create it the way
     /// Chromium based apps do, with WinSta0's access list copied (a station made with the token's
     /// default list breaks user32 start-up in the sandbox, 0xC0000142, so that is never used). If the
     /// creation is refused (unexpected WinSta0 list, wrong name), poll for `timeout` as a fallback and
@@ -590,7 +590,7 @@ fn ace_key(ace: &[u8]) -> Vec<u8> {
     k
 }
 
-/// True when every entry of the station's access list (our own H19 entry excluded) is an entry of the
+/// True when every entry of the station's access list (our own session-station entry excluded) is an entry of the
 /// token's default access list. Windows' own session station carries many more entries (system, the
 /// administrators, restricted and application-package groups); a station made with a token's default
 /// list carries only those.
@@ -738,7 +738,7 @@ pub fn recover(dist_root: &Path) -> Result<String, String> {
     recover_locked(dist_root, &station)
 }
 
-/// Holds the H19 ACE on one station. Dropping it (error path; a panic aborts, the next launch or `cleanup-host` repairs) runs the release.
+/// Holds the session-station ACE on one station. Dropping it (error path; a panic aborts, the next launch or `cleanup-host` repairs) runs the release.
 pub struct AceGuard {
     station: Station,
     snapshot: Snapshot,
@@ -912,7 +912,7 @@ fn switched<T>(station: HWINSTA, f: impl FnOnce() -> T) -> Result<T, String> {
     if problems.is_empty() { Ok(r) } else { Err(problems.join("; ")) }
 }
 
-/// The sandbox desktop `code-sbx-<hex>` inside the H19-prepared station. Dropping it closes the
+/// The sandbox desktop `code-sbx-<hex>` inside the ACE-prepared station. Dropping it closes the
 /// desktop first, then releases the ACE (error path; a panic aborts, the next launch or `cleanup-host` repairs).
 pub struct SandboxDesktop {
     desktop: HDESK,
@@ -922,8 +922,8 @@ pub struct SandboxDesktop {
 }
 
 impl SandboxDesktop {
-    /// H19 attach, then create the desktop with a DACL for the user (full) and the sandbox
-    /// AppContainer SID (exactly 0x83). No mandatory label (S25 design).
+    /// Session-station attach, then create the desktop with a DACL for the user (full) and the sandbox
+    /// AppContainer SID (exactly 0x83). No mandatory label.
     pub fn create(dist_root: &Path, ac_sid: &OwnedSid) -> Result<Self, String> {
         let guard = AceGuard::attach(dist_root)?;
         let desktop_name = format!("{DESKTOP_PREFIX}{}", crate::ide_server::random_hex(6)?);

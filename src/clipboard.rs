@@ -1,4 +1,4 @@
-//! Clipboard lockdown rules of the code-sbx window (M009 Step 4b; plan\rules.md §5.0, S16b/S25).
+//! Clipboard lockdown rules of the code-sbx window.
 //!
 //! Core principle: no script reads the clipboard. The user's own Ctrl+V (text and images, through the
 //! browser's native paste event) stays; writing stays. Right-click paste in the terminal is mediated by

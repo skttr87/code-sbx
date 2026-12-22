@@ -1,4 +1,4 @@
-//! `sbx-shell` (M009 Step 6b): the hidden `code-sbx __mcp-shell [--drive X:]` subcommand, a stdio
+//! `sbx-shell`: the hidden `code-sbx __mcp-shell [--drive X:]` subcommand, a stdio
 //! MCP server (JSON-RPC 2.0, one message per line) that lets Antigravity's agent run commands
 //! inside the sandbox. Antigravity's own runner cannot (it always creates a private desktop), so
 //! agy's hub starts this server directly from `sandbox-home\.gemini\config\mcp_config.json`
@@ -314,7 +314,7 @@ pub struct ExecResult {
     pub killed: Vec<u32>,
 }
 
-/// The Windows folder, derived from GetSystemDirectoryW (not from the environment, H4).
+/// The Windows folder, derived from GetSystemDirectoryW (not from the environment).
 fn system_root() -> String {
     let sys = crate::system32_dir();
     sys.parent().map_or_else(|| r"C:\Windows".to_string(), |p| p.to_string_lossy().into_owned())
@@ -442,7 +442,7 @@ fn build_command(kind: Kind, command: &str, cwd: &str) -> Result<Command, String
         }
     }
     c.current_dir(cwd)
-        // not Stdio::null(): NUL can be closed to AppContainers (knowledge.md "NUL device");
+        // not Stdio::null(): NUL can be closed to AppContainers;
         // the pipe is closed right after spawn instead
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1725,7 +1725,7 @@ mod host_tests {
         }
     }
 
-    /// M022 1b: sbx-shell (a plain session process, no IDE server NODE_OPTIONS) gets node, npm and npx on PATH and the
+    /// `sbx-shell` (a plain session process, no IDE server NODE_OPTIONS) gets node, npm and npx on PATH and the
     /// npm cache/prefix variables: `npm --version`, `npx --version`, `npm config get cache` and a global prefix.
     #[test]
     #[ignore = "host: sbx-shell runs npm"]
@@ -1997,7 +1997,7 @@ mod host_tests {
     }
 
     /// The REAL launch flow (`run_parts`: link pipe, IDE server with its real arguments, relay, bridge,
-    /// tunnel, window) with the H22 dialog answered by the test (never shown) and ShellExecuteW replaced
+    /// tunnel, window) with the link confirmation dialog answered by the test (never shown) and ShellExecuteW replaced
     /// by a recorder. The environment the server really gives the extension host (the same function the
     /// terminals use) is read from the running process and must keep our BROWSER and `tools\link` on PATH;
     /// with exactly that environment Python's webbrowser, the rundll32 shim (cmd, PowerShell) and sbx-shell
@@ -2203,7 +2203,7 @@ mod host_tests {
         let labels_after: Vec<char> = ('A'..='Z').filter(|c| drive::label_present(*c)).collect();
         assert_eq!(labels_after, labels_before);
     }
-    /// Measurement (M009 Step 6b review): can code inside the sandbox create links in the sandbox
+    /// Measurement: can code inside the sandbox create links in the sandbox
     /// home that point to the tools folder, the host state folder or elsewhere in the home?
     /// Prints one line per attempt. Whatever got created is checked against the host's link
     /// refusal and deleted; the targets must be intact afterwards.

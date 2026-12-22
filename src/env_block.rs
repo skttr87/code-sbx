@@ -20,7 +20,7 @@ pub fn encode_utf16_env_block(map: &BTreeMap<String, (String, String)>) -> Vec<u
     block
 }
 
-// ---------------------------------------------------------------- M008 sandbox environment
+// ---------------------------------------------------------------- sandbox environment
 
 /// System variables Windows programs need, copied from the launching process when present.
 const SANDBOX_HOST_VARS: &[&str] = &[
@@ -65,7 +65,7 @@ pub fn sandbox_git_config_path(dist_root: &Path) -> PathBuf {
 }
 
 /// Content written when the git config does not exist yet. `core.fscache` is the Git for Windows
-/// default that our `GIT_CONFIG_NOSYSTEM=1` drops; measured in a session (M010 Step 6) it takes
+/// default that our `GIT_CONFIG_NOSYSTEM=1` drops; measured in a session it takes
 /// `git status` on 4,000 files from ~57 ms to ~42 ms. `core.preloadIndex` is already on by default;
 /// `core.untrackedCache` and `feature.manyFiles` measured no gain and are not seeded.
 /// `http.schannelCheckRevoke = best-effort`: MinGit's schannel checks certificate revocation (CRL/OCSP)
@@ -197,15 +197,15 @@ pub fn python_ca_bundle(dist_root: &Path) -> Option<PathBuf> {
 /// PATH of the sandbox: staged tools first (the cmd shim, then the `git` console launcher `tools\gitshim`, which starts
 /// the real git by full path), then System32, Windows, PowerShell 5.1. The real
 /// `git.exe` (`ucrt64\bin`) comes BEFORE the `cmd\git.exe` launcher: the launcher starts the real
-/// binary as a second process, which cost ~16-25 ms per git call inside the sandbox (M010 Step 6).
-/// With `cmd_shim` the `tools\cmdshim` folder comes first (M010 Step 8: a bare `cmd`/`cmd.exe` found by a PATH
+/// binary as a second process, which cost ~16-25 ms per git call inside the sandbox.
+/// With `cmd_shim` the `tools\cmdshim` folder comes first (a bare `cmd`/`cmd.exe` found by a PATH
 /// search, as libuv does, is the shim).
 pub fn sandbox_path_entries(dist_root: &Path, system_root: &str, cmd_shim: bool) -> Vec<String> {
     let git = dist_root.join("tools").join("git");
     let py = dist_root.join("tools").join("python");
     let s = |p: PathBuf| p.to_string_lossy().to_string();
     let shim = cmd_shim.then(|| s(crate::cmdshim::cmdshim_dir(dist_root)));
-    // M022 1b: our node, then the npm/npx launchers (each only when setup has put its files there)
+    // Our node, then the npm/npx launchers (each only when setup has put its files there)
     let node = dist_root.join("tools").join("node");
     let node = node.join("node.exe").is_file().then(|| s(node));
     let npm_bin = crate::npmshim::npm_installed(dist_root).then(|| s(crate::npmshim::npm_bin_dir(dist_root)));
@@ -213,7 +213,7 @@ pub fn sandbox_path_entries(dist_root: &Path, system_root: &str, cmd_shim: bool)
     let rest = [
         // v0.1.6: the `git` console launcher (git-for-windows/git#6618 workaround), ahead of `ucrt64\bin`
         Some(git_shim),
-        // H22: the bare-name rundll32 shim must come before System32
+        // The bare-name rundll32 shim must come before System32
         Some(s(crate::link::link_tools_dir(dist_root))),
         Some(s(git.join("ucrt64").join("bin"))),
         Some(s(git.join("cmd"))),
@@ -235,7 +235,7 @@ pub fn sandbox_path_entries(dist_root: &Path, system_root: &str, cmd_shim: bool)
 ///
 /// TEMP/TMP, APPDATA, LOCALAPPDATA, HOME and USERPROFILE must point at folders the sandbox SID
 /// can write: with the host values (inaccessible to the AppContainer) PowerShell 5.1 starts in
-/// ConstrainedLanguage (M008 Step 5, Part A).
+/// ConstrainedLanguage.
 pub fn build_sandbox_env_map(
     dist_root: &Path,
     cfg: &SandboxConfig,
@@ -280,7 +280,7 @@ pub fn build_sandbox_env_map(
 
     insert_ci(&mut map, "PATH", &sandbox_path_entries(dist_root, &system_root, cfg.compat.cmd_shim).join(";"));
     if cfg.compat.cmd_shim {
-        // Node `exec`/`shell: true` and Python `shell=True` start COMSPEC (M010 Step 8)
+        // Node `exec`/`shell: true` and Python `shell=True` start COMSPEC
         insert_ci(&mut map, "ComSpec", &lossy(&crate::cmdshim::cmdshim_exe(dist_root)));
     }
 
@@ -304,7 +304,7 @@ pub fn build_sandbox_env_map(
     for (k, v) in QUIET_ENV {
         insert_ci(&mut map, k, v);
     }
-    // H22: Python's webbrowser (and other BROWSER users) call the staged helper
+    // Python's webbrowser (and other BROWSER users) call the staged helper
     insert_ci(&mut map, "BROWSER", &crate::link::browser_env_value(dist_root));
     // 6c: the bundled Python's ssl verifies against the Windows stores, which Windows fills lazily (a fresh PC
     // has few roots), so https://example.com failed with CERTIFICATE_VERIFY_FAILED. Python loads the Windows
@@ -489,7 +489,7 @@ mod tests {
         ];
         assert_eq!(parts, want.iter().map(String::as_str).collect::<Vec<_>>());
 
-        // [compat] cmd_shim = false: the host COMSPEC and no shim folder on PATH (as before M010 Step 8)
+        // [compat] cmd_shim = false: the host COMSPEC and no shim folder on PATH (as before the cmd shim)
         let mut off = cfg.clone();
         off.compat.cmd_shim = false;
         let m2 = build_sandbox_env_map(&dist, &off, &host);

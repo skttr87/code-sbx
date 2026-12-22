@@ -80,7 +80,7 @@ fn commit_id(manifest_dir: &std::path::Path) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// H4 (DLL planting): code-sbx.exe carries a PE load-config directory whose DependentLoadFlags say
+/// DLL planting: code-sbx.exe carries a PE load-config directory whose DependentLoadFlags say
 /// "System32 only" (`_load_config_used` in src/bin/code_sbx.rs). GNU ld 2.44 cannot point the
 /// load-config directory at that symbol, lld can. The self-contained gcc has no collect2, so it runs
 /// the first `ld` found on its `-B` prefixes: a hard link (else a copy) of the toolchain's rust-lld

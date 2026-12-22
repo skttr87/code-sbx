@@ -1,6 +1,6 @@
-//! `code-sbx self-test --isolation` (M008 Step 6b): run the session orchestrator with the launch
+//! `code-sbx self-test --isolation`: run the session orchestrator with the launch
 //! self-test, one short non-interactive command and the IDE checks (`ide_selftest`: server in the job,
-//! no debug port, clipboard read blocked), tear down, and print a report that Ihsan can paste from
+//! no debug port, clipboard read blocked), tear down, and print a report that a tester can paste from
 //! another PC (console or remote desktop). Exit code 0 only when everything passed.
 
 use std::collections::BTreeSet;
@@ -95,7 +95,7 @@ pub struct IsolationReport {
     /// Why the session did not start, if it did not.
     pub start_error: Option<String>,
     pub teardown: Vec<UndoOutcome>,
-    /// Checks after the teardown (H19 byte-identical, letter and label gone, ...).
+    /// Checks after the teardown (station byte-identical, letter and label gone, ...).
     pub post: Vec<CheckItem>,
 }
 
@@ -154,7 +154,7 @@ fn check(name: &str, ok: bool, detail: impl Into<String>) -> CheckItem {
     CheckItem { name: name.to_string(), ok, detail: detail.into() }
 }
 
-/// The checks after the teardown: the station equals the baseline (H19 byte-identical), no ACE or
+/// The checks after the teardown: the station equals the baseline (station byte-identical), no ACE or
 /// code-sbx desktop is left, the drive letter and label added by the session are gone.
 fn post_checks(
     station: Option<&Station>,
@@ -301,7 +301,7 @@ pub fn build_isolation_report(dist_root: &Path, accept_host_changes: bool) -> Is
         Ok(mut session) => {
             letter = session.drive_root.chars().next();
             items.push(command_item(&session));
-            // IDE checks (M009 Step 6): server in the job, no debug port, clipboard read blocked
+            // IDE checks: server in the job, no debug port, clipboard read blocked
             let ide = crate::ide_selftest::run_ide_checks(&session, dist_root);
             items.extend(ide.items);
             teardown = ide.teardown;

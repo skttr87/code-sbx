@@ -1,10 +1,10 @@
-//! `code-sbx` / `code-sbx open [folder]` (M009 Step 5): the whole IDE launch.
+//! `code-sbx` / `code-sbx open [folder]`: the whole IDE launch.
 //!
-//! Order: M008 session (recovery, launch self-test) -> IDE server inside the job -> in-sandbox relay
+//! Order: session (recovery, launch self-test) -> IDE server inside the job -> in-sandbox relay
 //! -> host bridge -> tunnel -> the code-sbx window on `http://127.0.0.1:<IDE port>/?tkn=..&folder=/<x>:/`.
 //! Every started part registers its stop on an [`UndoStack`]; closing the window, a failed start or a
 //! console event runs it in reverse order (tunnel, bridge, relay, server) and then the full session
-//! teardown (byte-identical H19, drive letter and label removed). A failed start names the failing
+//! teardown (byte-identical station, drive letter and label removed). A failed start names the failing
 //! step, undoes everything already started and returns an error (exit code non-zero).
 
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ pub const NET_LOG_FILE: &str = "ide-net.log";
 pub struct OpenArgs {
     pub folder: Option<String>,
     pub accept_host_changes: bool,
-    /// `diagnose`: the normal start plus extra logging (M011 Step 8, 3b)
+    /// `diagnose`: the normal start plus extra logging
     pub diagnose: bool,
     /// `--no-open` (diagnose, tests): the report is written but not opened in Notepad
     pub no_open: bool,
@@ -139,7 +139,7 @@ fn run_steps_timed<C>(
 ) -> Result<(), StepFailure> {
     for (name, f) in steps {
         let t = std::time::Instant::now();
-        // M015 Step 2 test hook (debug builds only): a forced transient failure of this step
+        // Test hook (debug builds only): a forced transient failure of this step
         let r = match crate::quiet::forced_failure(name) {
             Some(e) => Err(e),
             None => f(ctx, undo),
@@ -217,7 +217,7 @@ impl std::fmt::Display for OpenError {
 pub struct WindowProbe {
     pub page: Option<String>,
     pub frame: Option<String>,
-    /// tests only (the field does not exist in the product build): answer the H22 dialog without showing it
+    /// tests only (the field does not exist in the product build): answer the link confirmation dialog without showing it
     #[cfg(test)]
     pub auto_answer: Option<bool>,
 }
@@ -243,7 +243,7 @@ struct Flow<'a> {
     token: String,
     server_pipe: String,
     relay_pipe: String,
-    /// name of the H22 link pipe (`CODESBX_LINK_PIPE` of the sandbox)
+    /// name of the link pipe (`CODESBX_LINK_PIPE` of the sandbox)
     link_pipe: String,
     ide_port: u16,
     proxy_port: u16,
@@ -255,7 +255,7 @@ struct Flow<'a> {
     remember_folder: bool,
     /// diagnose mode: step timings and the window title suffix
     diagnose: Option<Arc<Diagnose>>,
-    /// M016: called when the window is shown / the IDE page has loaded (writes the timing lines)
+    /// Called when the window is shown / the IDE page has loaded (writes the timing lines)
     on_shown: Option<WindowHook>,
     on_ready: Option<WindowHook>,
 }
@@ -263,7 +263,7 @@ struct Flow<'a> {
 /// A callback of the launch flow for a window event (any thread).
 pub type WindowHook = Arc<dyn Fn() + Send + Sync>;
 
-// ------------------------------------------------------------------ early parts (M016)
+// ------------------------------------------------------------------ early parts
 
 /// Steps that run BESIDE the launch self-test: they only start processes inside the job and a host pipe the
 /// sandbox can talk to (link requests are refused until a window exists). No window, bridge, tunnel or
@@ -312,7 +312,7 @@ pub struct EarlyInput {
     pub info: Arc<Mutex<PartsInfo>>,
 }
 
-/// H22 link pipe, started with the context's AppContainer SID. Returns the pipe name.
+/// link pipe, started with the context's AppContainer SID. Returns the pipe name.
 fn start_link_pipe(ctx: &SpawnCtx, control: &Arc<WindowControl>, log: &Arc<NetLog>, undo: &mut UndoStack) -> Result<String, String> {
     let job = ctx.job.clone();
     let control = control.clone();
@@ -356,7 +356,7 @@ fn start_ide_server(
 
 /// Runs on the launch thread while the checks run: seeds the agent files, starts the link pipe and the IDE
 /// server. The server is only a node process of the sandbox job: before a client connects it starts no
-/// extension host (plan\knowledge.md, M016), so no workspace code runs; it waits for the network check to
+/// extension host, so no workspace code runs; it waits for the network check to
 /// finish before it is created (the broker's outbound counter must see only that check).
 pub fn start_early(ctx: &SpawnCtx, progress: &Arc<Progress>, input: &EarlyInput) -> EarlyParts {
     let mut e = EarlyParts::default();
@@ -482,7 +482,7 @@ fn watch_part(
     None
 }
 
-/// H22: the link pipe (sandbox AppContainer SID only, client must be in the session job) whose
+/// The link pipe (sandbox AppContainer SID only, client must be in the session job) whose
 /// requests go to the window's confirmation dialog. Started before the IDE server, which passes the
 /// pipe name on to every program inside.
 fn step_links(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
@@ -547,7 +547,7 @@ fn step_tunnel(c: &mut Flow<'_>, undo: &mut UndoStack) -> Result<(), String> {
 /// Runs the message loop of the window on this thread until the window closes.
 fn step_window(c: &mut Flow<'_>, _undo: &mut UndoStack) -> Result<(), String> {
     crate::startscreen::status("opening window");
-    // M016: the window reports when it is shown and when the IDE page has loaded (timing lines)
+    // The window reports when it is shown and when the IDE page has loaded (timing lines)
     let t_window = std::time::Instant::now();
     let shown = c.on_shown.clone();
     c.control.set_shown_hook(Box::new(move || {
@@ -664,7 +664,7 @@ pub struct FolderPlan {
     pub remember: bool,
     /// diagnose mode
     pub diagnose: Option<Arc<Diagnose>>,
-    /// M016: the window is shown / the IDE page has loaded (the launch writes its timing lines there)
+    /// The window is shown / the IDE page has loaded (the launch writes its timing lines there)
     pub on_shown: Option<WindowHook>,
     pub on_ready: Option<WindowHook>,
 }
@@ -753,8 +753,8 @@ pub fn run_parts_with(
     drop(flow);
     PartsRun { started, teardown: undo.run(), ide_port, proxy_port }
 }
-/// Seed the `sbx-shell` MCP entry and the global rule for Antigravity (M009 Step 6b) and the agent
-/// environment facts (M010 Step 7b, `[agents] environment_facts`) before the IDE server starts. The
+/// Seed the `sbx-shell` MCP entry and the global rule for Antigravity and the agent
+/// environment facts (`[agents] environment_facts`) before the IDE server starts. The
 /// server exe is the staged `tools\code-sbx-probe.exe` (the sandbox can run it, cannot write it).
 /// Problems are warnings only; the launch goes on. Returns the lines (also logged).
 pub(crate) fn seed_agent_files(dist: &Path, drive_root: &str, environment_facts: bool) -> Vec<String> {
@@ -804,13 +804,13 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     sopts.workspace = pick;
     sopts.accept_host_changes = opts.accept_host_changes;
     sopts.probe_exe = opts.probe_exe.clone();
-    // M012 Step 1B: the broker's decisions are observed (and logged) only in diagnose mode
+    // The broker's decisions are observed (and logged) only in diagnose mode
     sopts.net_observer = opts.diagnose.as_ref().map(|d| d.broker_observer());
     // F2 (6b): the old workspace\.ignore is removed on every launch, before the sandbox runs anything
     let ignore_note = crate::seed::remove_old_workspace_ignore(dist);
     let diag = opts.diagnose.clone();
     let control = opts.control.clone();
-    // M016: the IDE network log and the parts info exist before the session, because the link pipe and the IDE
+    // The IDE network log and the parts info exist before the session, because the link pipe and the IDE
     // server start beside the launch self-test (in diagnose mode the log's file is attached after the session
     // start, when `data\` has its permissions)
     let net_log = NetLog::with_cap(None, crate::netutil::IDE_NET_LOG_CAP);
@@ -850,10 +850,10 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     let hook_control = control.clone();
     session.watch_console_events(Arc::new(move || hook_control.close()));
 
-    // M010 Steps 2 and 3: system-box watcher (data\security.log) with the badge and the IDE banner for boxes
+    // System-box watcher (data\security.log) with the badge and the IDE banner for boxes
     // attributed to the sandbox; fail-safe, a failed start only warns
     let warnings = crate::warn::Warnings::new(Some(control.clone()));
-    // M010 Step 5: a second attributed box of the same process within 60 s is closed and, once confirmed, the
+    // A second attributed box of the same process within 60 s is closed and, once confirmed, the
     // process is ended (`sandbox.toml [watcher] end_repeat_offenders`, default true)
     let offenders = crate::offender::Offenders::new(session.end_repeat_offenders, session.job.clone(), warnings.notice_fn());
     let mut watcher = crate::watcher::start_for_job(
@@ -865,14 +865,14 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     if let Some(w) = watcher.as_ref() {
         offenders.attach_log(w.log());
     }
-    // M010 Step 4: WM_CLOSE for stray GUI windows of sandbox programs on our own hidden desktop
+    // WM_CLOSE for stray GUI windows of sandbox programs on our own hidden desktop
     let mut sweeper = crate::desktop_sweeper::start_for_session(
         session.desktop_handle(),
         session.job.clone(),
         &data_dir,
         watcher.as_ref().map(|w| w.log()),
     );
-    // M011 Step 1: job accounting in data\security.log every 5 min and once at session end
+    // Job accounting in data\security.log every 5 min and once at session end
     let security_log = watcher.as_ref().map_or_else(
         || NetLog::with_cap(Some(&data_dir.join(crate::watcher::SECURITY_LOG_FILE)), crate::netutil::SECURITY_LOG_CAP),
         |w| w.log(),
@@ -896,14 +896,14 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     for note in crate::safefs::take_moved_notes() {
         security_log.log(&format!("{} {}", crate::netutil::local_stamp(), note));
     }
-    // M012 Step 1A: why this token (the network category); one line per session, no traffic
+    // Why this token (the network category); one line per session, no traffic
     if let Some(n) = &session.net {
         security_log.log(&format!("{} network: {}", crate::netutil::local_stamp(), n.reason()));
     }
     // a session on the product token keeps it if a Public network appears later: warn (no session end)
     let mut public_watch = (session.net.is_some() && crate::netmode::current() == crate::netmode::NetMode::Product)
         .then(|| crate::netmode::start_public_watch(security_log.clone(), warnings.notice_fn()));
-    // M011 Step 2b (M4): limit warnings and hard-limit refusals -> security.log line + IDE banner (rate limited)
+    // Limit warnings and hard-limit refusals -> security.log line + IDE banner (rate limited)
     security_log.log(&crate::job::format_limits_line(
         &crate::netutil::local_stamp(),
         &session.limits,
@@ -912,13 +912,13 @@ pub fn run_open(opts: &OpenOptions) -> Result<OpenOutcome, OpenError> {
     let timing_log = security_log.clone();
     session.job.start_limit_reports(crate::job::limit_report_sink(security_log, warnings.notice_fn()));
 
-    // M012 Step 1B: network decisions (window, bridge, tunnel, broker) are written only in diagnose mode; a normal
+    // Network decisions (window, bridge, tunnel, broker) are written only in diagnose mode; a normal
     // run keeps them in memory only and creates no ide-net.log (an old one is left as it is)
     if let Some(d) = &diag {
         net_log.set_tee_urls_reduced(d.net_copy());
         d.step("watcher, sweeper and limits started", t_after.elapsed());
     }
-    // M016: the timing line goes to security.log when the window is shown, the page line when the IDE page loaded
+    // The timing line goes to security.log when the window is shown, the page line when the IDE page loaded
     let timer = crate::launch_timing::current().unwrap_or_else(crate::launch_timing::begin);
     let on_shown: WindowHook = {
         let (timer, log, diag) = (timer.clone(), timing_log.clone(), diag.clone());
@@ -1021,7 +1021,7 @@ fn wait_unless_closing(control: &WindowControl, d: Duration) -> bool {
     !control.is_closing()
 }
 
-/// M015 Step 2: the silent repairs, then the launch with whole-launch retries for temporary failures (about
+/// The silent repairs, then the launch with whole-launch retries for temporary failures (about
 /// 60 s, `quiet::RetryPolicy`). Every attempt undoes everything it changed before it returns its error, so a
 /// retry starts from the same host state as the first try. An isolation failure or anything not clearly
 /// transient (`quiet::classify`) is returned at once. Returns the last result and the number of attempts.
@@ -1063,7 +1063,7 @@ pub(crate) fn run_open_quietly(opts: &OpenOptions) -> (Result<OpenOutcome, OpenE
 /// One start (screen, repair, launch, window, teardown, failure dialog). `None` = the user chose "Try again".
 fn start_once(dist_root: &Path, args: &OpenArgs) -> Option<i32> {
     use crate::quiet::{Choice, DialogKind, FailureClass, FailureInfo};
-    // M015 Step 1: the start screen comes first; it closes when the IDE window is shown or the launch fails
+    // The start screen comes first; it closes when the IDE window is shown or the launch fails
     let timer = crate::launch_timing::begin();
     crate::startscreen::start(dist_root);
     timer.record("screen", timer.elapsed());
@@ -1257,7 +1257,7 @@ mod tests {
         assert!(err.starts_with("launch self-test FAILED: probe.clipboard_ole_focus (open)"), "{err}");
         assert!(!*gated_ran.borrow(), "nothing behind the gate may start after a failed check");
         assert_eq!(*order.borrow(), ["IDE server", "link pipe"], "reverse order, like every undo");
-        // an isolation item stays an isolation failure for the M015 classifier (never retried)
+        // an isolation item stays an isolation failure for the start-retry classifier (never retried)
         assert_eq!(crate::quiet::classify("session", &err, &[]), crate::quiet::FailureClass::Isolation);
     }
 
@@ -1825,7 +1825,7 @@ mod host_tests {
         let exe = root().join("target").join("debug").join("code-sbx.exe");
         assert!(exe.is_file(), "build the bin first (cargo build): {}", exe.display());
         opts.probe_exe = Some(exe);
-        // ide-net.log is written in diagnose mode only (M012 Step 1B)
+        // ide-net.log is written in diagnose mode only
         opts.diagnose = Some(Diagnose::start(&dist));
         opts.control.set_silent();
         let control = opts.control.clone();
@@ -1912,7 +1912,7 @@ mod host_tests {
         opts
     }
 
-    /// M015 Step 2, acceptance 3: a forced transient failure of the IDE server step, twice, is retried (whole
+    /// A forced transient failure of the IDE server step, twice, is retried (whole
     /// launch, everything undone in between) and the third attempt reaches the IDE window and opens it: no
     /// error comes back (`start_once` shows the calm dialog only for an `Err`, so there is none). Covered:
     /// retry, teardown between attempts (host state compared after the run), security.log lines. The window
@@ -1961,7 +1961,7 @@ mod host_tests {
         assert!(log.contains("step `IDE server`") && log.contains("everything undone"), "{log}");
     }
 
-    /// M015 Step 2, acceptance 4: a forced isolation failure stops at once (one attempt, no retry wait), starts
+    /// A forced isolation failure stops at once (one attempt, no retry wait), starts
     /// nothing of the IDE, leaves the host as it was and gets the safety-check dialog text.
     #[test]
     #[ignore = "host: open (needs the offline cache; refuses while a code-sbx session holds the lock)"]

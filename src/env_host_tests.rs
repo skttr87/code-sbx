@@ -1,4 +1,4 @@
-//! Host tests for the sandbox environment (M008 Step 5). They run on our own desktop through a
+//! Host tests for the sandbox environment. They run on our own desktop through a
 //! SandboxJob with the product environment block.
 
 use std::path::{Path, PathBuf};
@@ -152,7 +152,7 @@ fn icacls(args: &[&std::ffi::OsStr]) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-/// Host test (M008 Step 5): product environment, PowerShell language mode, git, python.
+/// Host test: product environment, PowerShell language mode, git, python.
 /// Part A finding: with the host USERPROFILE/LOCALAPPDATA (not writable for the sandbox SID)
 /// PowerShell 5.1 starts in ConstrainedLanguage; either of them pointing at a writable folder
 /// gives FullLanguage.
@@ -330,7 +330,7 @@ fn host_sandbox_env_language_git_python() {
     assert!(failed.is_empty(), "failed checks: {failed:?}");
 }
 
-/// M011 6b F3/F6: PowerShell must not write `Microsoft\Windows\PowerShell\ModuleAnalysisCache` into the current
+/// PowerShell must not write `Microsoft\Windows\PowerShell\ModuleAnalysisCache` into the current
 /// folder (the project), and a measurement of what the sandbox resolves for the profile folders; then `tasklist`
 /// with a timeout (it was reported to hang). The tasklist run is last because a timeout ends the session's job.
 #[test]
@@ -392,7 +392,7 @@ fn host_powershell_cache_stays_out_of_the_project_and_tasklist_is_measured() {
     assert!(o.contains("DONE"), "{o}");
     assert!(!stray.exists(), "PowerShell wrote Microsoft\\ into the project folder");
 }
-/// M009 Step 6b manual-test bug: `git status` in a folder that is not a repository failed with
+/// Regression: `git status` in a folder that is not a repository failed with
 /// "failed to stat <dist>: Permission denied" because git walked above the workspace root.
 /// GIT_CEILING_DIRECTORIES (parent of the workspace root) makes it answer "not a git repository"
 /// and must still find repositories at the root and in subfolders.
@@ -513,7 +513,7 @@ const run=(name,cmd,launcher)=>new Promise(res=>{
 })();
 "#;
 
-/// Claude Code's "Exit code 5" (M009 acceptance fix 5), measured in a real session with Claude's own wrapper
+/// Claude Code's "Exit code 5", measured in a real session with Claude's own wrapper
 /// (claude.exe 2.1.337, `Pkd` + launcher `E6t`): started directly (stdout = the output file) every exit code is the
 /// command's; through the cmd.exe launcher (`cmd /d /s /c "chcp ... & powershell ... > file 2>&1"`, all three streams
 /// NUL) cmd.exe itself ends with 0xC0000005 (its low byte is the 5 Claude shows), whatever the command did. The
@@ -563,7 +563,7 @@ fn host_claude_powershell_wrapper_spawned_like_claude_does() {
         assert_eq!(exit_of(name).as_deref(), Some(want), "{name}: Claude's wrapper, started directly, must give the command's exit code: {o}");
     }
 }
-/// M010 Step 6 measurement driver (not a pass/fail test): starts a real session with git and python installed,
+/// Measurement driver (not a pass/fail test): starts a real session with git and python installed,
 /// copies `.tmp\step6\scripts\*` to `X:\s6\` and runs `CODESBX_STEP6` = `<ps|py>|<file>|<args>` inside, printing the
 /// output. Used for the process-start, git-launcher, per-file and cmd-crash measurements and for `bench.ps1`.
 #[test]
@@ -660,7 +660,7 @@ $o = git -C X:\g1 status --porcelain 2>&1; Chk 'status clean after hook run' ($L
 "BAD=$bad"
 "##;
 
-/// M010 Step 6 (v0.1.6: the bare `git` is the `tools\gitshim` launcher, which starts the real `ucrt64\bin\git.exe`): a bare `git`
+/// Since v0.1.6 the bare `git` is the `tools\gitshim` launcher, which starts the real `ucrt64\bin\git.exe`; a bare `git`
 /// must still do everything the launcher did (hooks and `!` aliases through sh.exe, local clone, credential helper
 /// from git-core, repository discovery stop at the workspace root) and the seeded `core.fscache` must be active.
 #[test]
@@ -771,7 +771,7 @@ fn host_git_default_identity_and_user_override() {
     assert!(o.contains("CHK PASS own core.pager wins"), "{o}");
 }
 
-/// M011 Step 2b items 6b/6c, run inside the sandbox (base Python and a venv): multiprocessing works with the
+/// Run inside the sandbox (base Python and a venv): multiprocessing works with the
 /// product sitecustomize (Pool, Manager, ProcessPoolExecutor, `compileall -j 0`), and https works with the
 /// stdlib (urllib, http.client) through SSL_CERT_FILE.
 const PY_CHECK: &str = r#"
@@ -931,7 +931,7 @@ fn host_python_multiprocessing_and_https_in_a_session() {
     assert!(o.contains("venv1"), "{o}");
 }
 
-// ------------------------------------------------------------------ S36 (measurements, no product change)
+// ------------------------------------------------------------------ measurements, no product change
 
 /// Probe for the nested-job breakaway test. `main` runs as a direct member of the session job only; it creates a
 /// nested job with the libuv flags 0x3C00, starts `child` into it, and `child` starts two grandchildren (one with
@@ -1158,7 +1158,7 @@ fn s36_open_process(pid: u32) -> Option<OwnedHandle> {
     OwnedHandle::from_raw(h)
 }
 
-/// S36 (1): nested job with the libuv flags inside the sandbox; where do a breakaway and a silent-breakaway
+/// Measurement 1: nested job with the libuv flags inside the sandbox; where do a breakaway and a silent-breakaway
 /// grandchild end up, and does the session teardown kill them?
 #[test]
 #[ignore = "host: S36 nested job breakaway (real session, project Python, measurement)"]
@@ -1219,7 +1219,7 @@ fn host_s36_nested_job_breakaway_is_measured() {
     compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
     assert!(out.contains("READY"), "the probe did not finish its checks: {out}");
     assert_eq!(s36_field(&out, "DIRECT_BREAKAWAY", "err"), Some(5), "CREATE_BREAKAWAY_FROM_JOB from a process in only our job must give error 5: {out}");
-    // measured S36: a nested job's breakaway flags only leave the NESTED job; the outer session job keeps every
+    // measured: a nested job's breakaway flags only leave the NESTED job; the outer session job keeps every
     // descendant and ends it at teardown
     for name in ["CHILD", "GA", "GB"] {
         assert!(outer.iter().any(|(n, _, o)| *n == name && *o == 1), "{name} must stay in the outer job: {outer:?}");
@@ -1229,7 +1229,7 @@ fn host_s36_nested_job_breakaway_is_measured() {
     assert_eq!(s36_field(&out, "NESTED_CHECK_GB", "in_nested"), Some(0));
 }
 
-/// S36 (2): Global\ names from inside the AppContainer and what the host sees.
+/// Measurement 2: Global\ names from inside the AppContainer and what the host sees.
 #[test]
 #[ignore = "host: S36 Global\\ namespace (real session, project Python, measurement)"]
 fn host_s36_global_namespace_is_measured() {
@@ -1289,7 +1289,7 @@ fn host_s36_global_namespace_is_measured() {
     compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
     assert!(out.contains("READY") && out2.contains("CLOSED"), "{out2}");
     println!("host opened {host_seen} of 12 attempts");
-    // measured S36: every create succeeds inside and lands under the container's own object directory
+    // measured: every create succeeds inside and lands under the container's own object directory
     // (`Global\` is kept as a sub-name there); the host sees none of it
     assert_eq!(out.matches(" ok=1 err=0 nt=\\Sessions\\").count(), 6, "{out}");
     assert_eq!(out.matches("AppContainerNamedObjects").count(), 6, "{out}");

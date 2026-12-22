@@ -1,7 +1,7 @@
-//! `code-sbx cleanup-host [--dry-run] [--profile] [--workspace <path>]` (M008 Step 6b).
+//! `code-sbx cleanup-host [--dry-run] [--profile] [--workspace <path>]`.
 //!
-//! Removes what a crashed session can leave behind: the H19 station ACE (verified against the
-//! station crash file), stale H16 drive mappings and H20 labels that point exactly at our
+//! Removes what a crashed session can leave behind: the session-station ACE (verified against the
+//! station crash file), stale drive mappings and drive labels that point exactly at our
 //! workspace. `code-sbx-*` desktops are only reported (they vanish when their handles close). The
 //! AppContainer profile and the older `host-changes.log` are only touched with `--profile`.
 //! While a session lock is held (a session is running) nothing is removed, only reported. Mappings are
@@ -107,7 +107,7 @@ pub trait HostState {
     fn code_desktops(&self) -> Result<usize, String>;
     /// A code-sbx session holds the session lock right now.
     fn session_active(&self) -> bool;
-    /// Letters mapped exactly to our workspace, and letters carrying our H20 label (read only).
+    /// Letters mapped exactly to our workspace, and letters carrying our drive label (read only).
     fn find_stale_drive(&self) -> (Vec<char>, Vec<char>);
     fn recover_drive(&self) -> RecoveryReport;
     fn profile_present(&self) -> bool;
@@ -390,7 +390,7 @@ pub fn run_cleanup_command(dist_root: &Path, opts: CleanupOptions, workspace: Op
     i32::from(has_failures(&items))
 }
 
-/// M015 Step 2: the safe repairs of `cleanup-host` (no `--profile`), run silently before every start: the H19
+/// The safe repairs of `cleanup-host` (no `--profile`), run silently before every start: the session-station
 /// ACE recovery, stale drive mappings and labels, stale crash files. Takes the session lock for the duration
 /// (so no launch can start meanwhile) and releases it before returning. `Err` when the repair could not run
 /// (a session holds the lock: the text is [`crate::session::ALREADY_RUNNING`]). Prints nothing.

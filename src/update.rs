@@ -1,4 +1,4 @@
-//! `code-sbx.exe update` (M017 Step 1): update code-sbx to the latest GitHub release when the user runs it.
+//! `code-sbx.exe update`: update code-sbx to the latest GitHub release when the user runs it.
 //! Nothing here runs by itself. The network and the prompt sit behind [`UpdateEnv`] so the tests feed a
 //! fake release from a local folder; no test contacts GitHub.
 //!

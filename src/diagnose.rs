@@ -1,4 +1,4 @@
-//! Diagnose mode (M011 Step 8, 3b): `code-sbx.exe diagnose` is the normal `open` flow with extra logging
+//! Diagnose mode: `code-sbx.exe diagnose` is the normal `open` flow with extra logging
 //! into `data\diagnose\<time>\` (host-only: the folder is created after the session start has stamped the
 //! `data\` permissions, so it inherits them). Nothing about the sandbox, token, job limits or window
 //! rules changes; only logs are added: launch step timings, process start and exit (image name and exit
@@ -7,7 +7,7 @@
 //! The raw logs stay in the folder (useful locally, NOT redacted); on close the redacted report (with these
 //! logs) is written into it as `report.txt` and opened in Notepad. The folder is not opened: attach only
 //! `report.txt`. The `ide-net.log` copy has URL paths and queries dropped (host only); bare request paths in
-//! its lines are not cut, so only the report is safe to attach. `net-broker.log` (M012 Step 1B) has one line per
+//! its lines are not cut, so only the report is safe to attach. `net-broker.log` has one line per
 //! network broker decision (time, ALLOW/REFUSE/ERROR/DROPPED/BUSY/BADFRAME, host:port, the reason of a refusal); no
 //! resolved address, path, header or body. A normal run writes no network log at all.
 //!

@@ -24,7 +24,7 @@ pub struct AgentsConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompatConfig {
     /// `[compat] cmd_shim`: the sandbox PATH starts with `tools\cmdshim` and `COMSPEC` points at its `cmd.exe`
-    /// (M010 Step 8). Default true; false = PATH/COMSPEC as before.
+    /// Default true; false = PATH/COMSPEC as before.
     pub cmd_shim: bool,
 }
 
@@ -82,7 +82,7 @@ pub const MEMORY_WARN_FLOOR: u64 = 2560 << 20;
 /// Lowest hard memory limit: 4 GB (the IDE stack alone is about 1.3 GB).
 pub const MEMORY_MAX_FLOOR: u64 = 4096 << 20;
 
-/// `[limits]` (M011 Step 2b; defaults decided by Ihsan 2026-12-10: 50 % / 75 %).
+/// `[limits]` (defaults 50 % / 75 %).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitsConfig {
     pub memory_warn: MemoryValue,
@@ -309,7 +309,7 @@ impl SandboxConfig {
             ("identity", "git_email") => self.identity.git_email = val.into_string(line_no)?,
             ("network", "tier2_network") => {
                 let v = val.into_string(line_no)?;
-                // M3: only internet access is implemented; an offline value would be silently ignored
+                // Only internet access is implemented; an offline value would be silently ignored
                 match v.as_str() {
                     "internet_only" => self.network.tier2_network = v,
                     _ => {
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn unknown_and_removed_keys_warn_but_never_fail() {
-        // an old sandbox.toml (as written by M001-M009) still loads
+        // an old sandbox.toml (as written by earlier versions) still loads
         let old = "[branding]\napp_name = \"code-sbx\"\n[editor]\nwindow_title = \"x\"\nauto_create_venv_on_enter = false\n\
                    [extensions]\ndefault = [\"a.b\", \"c.d\"]\n[agents]\ncleanup_on_exit = false\nhide_ai_traces = false\nboundary_mode = \"warn\"\nconfirm_multi_file_edits = true\n[identity]\ngithub_user = \"x\"\ngit_name = \"Ihsan\"\n\
                    [compat]\ntier2_shell = \"cmd\"\n[env]\nFOO = \"bar\"\n";
@@ -847,7 +847,7 @@ mod tests {
             .expect("internet_only accepted");
         assert_eq!(cfg.network.tier2_network, "internet_only");
 
-        // M3: offline values are refused (they would be ignored), so is anything else
+        // Offline values are refused (they would be ignored), so is anything else
         for v in ["offline", "off", "Offline", "", "full_access", "internet_only "] {
             let err = cfg
                 .merge_from(&format!("[network]\ntier2_network = \"{v}\"\n"))

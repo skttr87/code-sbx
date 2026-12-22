@@ -1,4 +1,4 @@
-//! M016 Step 1: per-step timing of one launch.
+//! Per-step timing of one launch.
 //!
 //! Every launch step records how long it took ([`record`], [`span`]); when the IDE window is shown the whole
 //! launch is written as ONE compact line in `data\security.log`:

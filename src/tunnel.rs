@@ -1,4 +1,4 @@
-//! Tunnel proxy (M009 Step 3): an HTTP proxy on 127.0.0.1:<OS-assigned port> for the window's
+//! Tunnel proxy: an HTTP proxy on 127.0.0.1:<OS-assigned port> for the window's
 //! `--proxy-server`. Rules (see `decide`):
 //!  * loopback target (127.0.0.1, localhost, [::1]) whose port is owned by a process in the sandbox
 //!    job (GetExtendedTcpTable owner PID, all listeners) goes through the in-sandbox relay;
@@ -8,7 +8,7 @@
 //!  * other hosts: online mode connects directly from the host (CONNECT tunnelling, plain http
 //!    forwarding); offline mode (a future switch, default online) refuses them.
 //!
-//! H23 (rules section 5): on plain-HTTP responses that came through the relay from a job-owned
+//! On plain-HTTP responses that came through the relay from a job-owned
 //! loopback port, the origins `https://*.vscode-cdn.net` and `http://127.0.0.1:<IDE port>` are
 //! APPENDED to an existing `frame-ancestors` directive. Nothing else is touched.
 //!
@@ -100,8 +100,8 @@ fn is_loopbackish(ip: IpAddr) -> bool {
     }
 }
 
-/// F1 / H25: an address the host must never connect to for an external name: every private or special
-/// IPv4 (shared with the H22 link rule), IPv6 loopback, unspecified, unique-local fc00::/7, link-local
+/// An address the host must never connect to for an external name: every private or special
+/// IPv4 (shared with the link rule), IPv6 loopback, unspecified, unique-local fc00::/7, link-local
 /// fe80::/10, multicast, and IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d) and NAT64
 /// (64:ff9b::/96) forms of the IPv4 set.
 pub fn ip_not_public(ip: IpAddr) -> bool {
@@ -280,7 +280,7 @@ fn sandbox_owner(port: u16, job: &SandboxJob) -> Result<Owner, String> {
     judge_owner(&rows, &job.live_pids()?)
 }
 
-// ------------------------------------------------------------------ H23
+// ------------------------------------------------------------------ origin rewrite of plain-HTTP responses
 
 fn header_value_start(line: &str, name: &str) -> Option<usize> {
     let (n, _) = line.split_once(':')?;
@@ -302,7 +302,7 @@ fn csp_segments(value: &str) -> Vec<(&str, &str)> {
     out
 }
 
-/// The origins H23 may append: our webview origin pattern and the IDE bridge origin.
+/// The origins the response rewrite may append: our webview origin pattern and the IDE bridge origin.
 pub fn h23_origins(ide_port: u16) -> Vec<String> {
     vec![CDN_ORIGIN.to_string(), format!("http://127.0.0.1:{ide_port}")]
 }
@@ -623,7 +623,7 @@ fn origin_form_head(h: &Head, path: &str, authority: &str) -> Vec<u8> {
     out
 }
 
-// ------------------------------------------------------------------ M1: one request per connection
+// ------------------------------------------------------------------ one request per connection
 
 /// Wake-up interval while waiting for upstream or client data (checks for the end of the exchange).
 const TICK: Duration = Duration::from_secs(1);
@@ -687,7 +687,7 @@ fn header_name_is(line: &[u8], names: &[&str]) -> bool {
         .is_some_and(|c| names.iter().any(|n| line[..c].trim_ascii().eq_ignore_ascii_case(n.as_bytes())))
 }
 
-/// M1: the final response head the client sees always ends the connection: `Connection`,
+/// The final response head the client sees always ends the connection: `Connection`,
 /// `Keep-Alive` and `Proxy-Connection` are dropped and `Connection: close` is added, so the window
 /// never sends a second request over a connection whose first request decided where it goes.
 pub fn close_response_head(head: &[u8]) -> Vec<u8> {
@@ -843,8 +843,8 @@ fn copy_response_body(tcp: &TcpStream, up: &dyn Upstream, rest: &[u8], len: Opti
     }
 }
 
-/// One plain-http exchange (M1): send `req` (origin form, `Connection: close`), forward the request
-/// body only, pass interim heads on, rewrite the final head to `Connection: close` (plus H23 on
+/// One plain-http exchange: send `req` (origin form, `Connection: close`), forward the request
+/// body only, pass interim heads on, rewrite the final head to `Connection: close` (plus the origin rewrite on
 /// relayed responses: `h23` = (port, origins)), pass exactly its body on and end. Only a 101 answer
 /// to a WebSocket upgrade request turns into a byte relay (`Outcome::Upgraded`, done by the caller).
 /// `body` is the checked framing from `request_framing`.
@@ -1114,7 +1114,7 @@ pub struct Tunnel {
 
 impl Tunnel {
     /// Listen on 127.0.0.1 with an OS-assigned port. `relay_pipe` is the host path of the relay's
-    /// pipe, `ide_port` the bridge port (used by H23 and never routable through the tunnel).
+    /// pipe, `ide_port` the bridge port (used by the origin rewrite and never routable through the tunnel).
     pub fn start(
         job: Arc<SandboxJob>,
         relay_pipe: String,
@@ -1481,7 +1481,7 @@ mod tests {
         assert_eq!(s, "GET /a?x=1 HTTP/1.1\r\nHost: 127.0.0.1:5000\r\nAccept: */*\r\nConnection: close\r\n\r\n");
     }
 
-    // ------------------------------------------------------------ M1: one request per connection
+    // ------------------------------------------------------------ one request per connection
 
     use std::io::Read;
 
@@ -1523,7 +1523,7 @@ mod tests {
         }
     }
 
-    /// M1 review: a sandbox server that answers at once and then stops reading cannot hang the
+    /// A sandbox server that answers at once and then stops reading cannot hang the
     /// connection thread while the client is still uploading a large body.
     #[test]
     fn a_server_that_stops_reading_does_not_hang_the_exchange() {

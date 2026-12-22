@@ -1,4 +1,4 @@
-//! `npm` / `npx` launchers (M022 Step 1b).
+//! `npm` / `npx` launchers.
 //!
 //! `tools\npm-bin\npm.exe` and `tools\npm-bin\npx.exe` are copies of code-sbx.exe (sandbox read/execute only, staged
 //! like the `cmd` shim) that dispatch on their file name. Each starts `tools\node\node.exe` with
@@ -12,7 +12,7 @@
 //! `cmdshim::run_passthrough`); the exit code is the child's.
 //!
 //! Cache and global prefix live on the workspace drive (`X:\.npm\cache`, `X:\.npm\global`): npm's Arborist
-//! lstats every ancestor of those folders, which fails below the dist (M022 1a spike).
+//! lstats every ancestor of those folders, which fails below the dist.
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -384,7 +384,7 @@ for name in ("npm", "npx"):
 print("BAD=%d" % bad)
 "#####;
 
-    /// Host test (M022 1b): in a real session npm and npx run from PowerShell, cmd, Node `spawn` without a shell and
+    /// Host test: in a real session npm and npx run from PowerShell, cmd, Node `spawn` without a shell and
     /// Python `subprocess` without a shell; install, npx, global install, exit codes and the session environment.
     /// Needs the offline cache (`.tmp\m005-cache` as for the other host tests, `.tmp\m022-cache\npm-12.2.3.tgz`),
     /// network access of the session, and a fresh `cargo build` (the launchers are copies of target\debug\code-sbx.exe).

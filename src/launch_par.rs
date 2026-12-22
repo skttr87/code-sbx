@@ -1,4 +1,4 @@
-//! M016 Step 3: the parallel runner of the launch checks and the gate behind them.
+//! The parallel runner of the launch checks and the gate behind them.
 //!
 //! The launch self-test items that do not share state run at the same time (each in its own thread and its
 //! own sandbox process); the caller's thread meanwhile does the work that is safe before the checks are

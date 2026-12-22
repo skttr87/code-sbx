@@ -1,4 +1,4 @@
-//! Shared helpers of the host bridge, the tunnel proxy and the in-sandbox relay (M009 Step 3):
+//! Shared helpers of the host bridge, the tunnel proxy and the in-sandbox relay:
 //! a secret-free log, strict HTTP head parsing, an exclusive loopback listener and the byte pumps.
 
 use std::collections::VecDeque;
@@ -177,7 +177,7 @@ impl NetLog {
     }
 
     /// From now on the lines also go to the file `path` (rolled once beyond `cap` bytes); the lines kept in memory
-    /// so far are written first. For a log that was created before its folder was ready (M016: the launch builds
+    /// so far are written first. For a log that was created before its folder was ready (the launch builds
     /// the IDE network log before the session start).
     pub fn attach_file(&self, path: &Path, cap: u64) {
         if let Some(d) = path.parent() {
@@ -1115,7 +1115,7 @@ mod tests {
     }
 }
 
-/// Pipe pump performance and idle cost (M009 Step 4): a test pipe server behind the real bridge.
+/// Pipe pump performance and idle cost: a test pipe server behind the real bridge.
 #[cfg(test)]
 mod perf_tests {
     use super::*;

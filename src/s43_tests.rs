@@ -1,11 +1,11 @@
-//! S43 spike (test only, no product change): what can sandbox processes reach while the host is behind a VPN
+//! Test only, no product change: what can sandbox processes reach while the host is behind a VPN
 //! (split tunnel: some private ranges routed through the VPN adapter)? Measurement only; no assertions on the
 //! network. Targets come from the environment, never from source:
 //!   `S43_TARGETS` = `role=ip;role=ip;...` (e.g. LAN gateway, VPN peer, VPN DNS servers). Each is probed on TCP
 //!   53, 80, 443 only (2.5 s timeout, connect and close), plus the control 1.1.1.1:443. Output never prints an IP.
 //! Test 1 `host_s43_matrix`: host (no sandbox) + product LPAC + V2 (LPAC + privateNetworkClientServer, no
-//!   internetClient) + zero-cap LPAC, one `spikes\s43\prober` run each (no session).
-//! Test 2 `host_s43_broker`: S40 broker + V2 token + in-sandbox proxy (S42 rig): curl through the proxy, CONNECT to
+//!   internetClient) + zero-cap LPAC, one `s43` prober run each (no session).
+//! Test 2 `host_s43_broker`: broker + V2 token + in-sandbox proxy (as in `s42_tests`): curl through the proxy, CONNECT to
 //!   each private target (must be refused), host-side DNS filter check, Claude Code variant (a).
 
 use std::path::Path;

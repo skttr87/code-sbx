@@ -1,4 +1,4 @@
-//! Host tests of the network layer (M012 Step 1A): token per category, the Proxy-mode network (direct = 10013,
+//! Host tests of the network layer: token per category, the Proxy-mode network (direct = 10013,
 //! broker refusals, internet through the proxy), proxy restart, the launch self-check, a large download.
 //!
 //! All `#[ignore]`: real sessions on a throwaway dist under `.tmp\` (python from `.tmp\m005-cache`), real internet.
@@ -661,7 +661,7 @@ fn host_net_ps_default_proxy() {
         assert!(out.contains("IWR=200"), "{out}");
         assert!(out.contains("PROXY=http://127.0.0.1:") && out.contains("LOCAL=http://127.0.0.1:8080/"), "{out}");
     }
-    // 4. the seeded IDE-terminal profile (M012 Step 1C): `-NoLogo -NoExit -Command <seed::ps_terminal_command()>`, with the
+    // 4. the seeded IDE-terminal profile: `-NoLogo -NoExit -Command <seed::ps_terminal_command()>`, with the
     //    server's own shell-integration script named by CODESBX_PS_INTEGRATION. `; ...; exit` ends the script here.
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp").join("m009-accept").join("tools").join("reh").join("out")
         .join("vs").join("workbench").join("contrib").join("terminal").join("common").join("scripts").join("shellIntegration.ps1");

@@ -102,7 +102,7 @@ fn m005_setup_installs_the_runtimes_offline_and_logout_wipes_sandbox_credentials
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(f, r#"{"accessToken":"secret"}"#).unwrap();
     }
-    // run_logout takes the session lock (M011 L4): this test fails while a code-sbx session runs in the same
+    // run_logout takes the session lock: this test fails while a code-sbx session runs in the same
     // Windows session on this PC (close it first)
     run_logout(&dist_root).expect("run_logout");
     for f in [&new_cred, &old_cred, &server_state] {

@@ -15,7 +15,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
 };
 
-/// H5: the extra text for a connection failure: the internet could not be reached (directly or through the
+/// The extra text for a connection failure: the internet could not be reached (directly or through the
 /// Windows proxy setting), and company proxies are not supported for the agents yet. Empty for other errors.
 pub fn connection_hint(code: u32, host: &str) -> String {
     match code {
@@ -77,8 +77,8 @@ pub const RIPGREP_ASSET: RuntimeAsset = RuntimeAsset {
     license: "MIT / Unlicense",
 };
 
-/// npm (M022 1b): the registry tarball, root `package\`; setup installs that folder as `tools\npm\` (run by our node,
-/// see `npmshim`). SHA-256 confirmed by the PM from the registry download.
+/// npm: the registry tarball, root `package\`; setup installs that folder as `tools\npm\` (run by our node,
+/// see `npmshim`). SHA-256 confirmed from the registry download.
 pub const NPM_ASSET: RuntimeAsset = RuntimeAsset {
     name: "npm",
     version: "12.2.3",
@@ -98,7 +98,7 @@ impl RuntimeAsset {
     }
 }
 
-/// Our own Node build (H10; skttr87/node-builder release v24.22.3-codesbx2, S15n/S16).
+/// Our own Node build (skttr87/node-builder release v24.22.3-codesbx2).
 /// Cached under a version-specific name; the release asset itself is called `node.exe`.
 pub const NODE_ASSET: RuntimeAsset = RuntimeAsset {
     name: "Node.js runtime (code-sbx build, not an official Node.js release)",
@@ -109,8 +109,8 @@ pub const NODE_ASSET: RuntimeAsset = RuntimeAsset {
     license: "MIT (Node.js)",
 };
 
-/// Node `LICENSE` of the same release (hash from the release `SHA256SUMS`, S15n).
-/// Installed by setup as `tools\node\LICENSE` next to `node.exe` (H10).
+/// Node `LICENSE` of the same release (hash from the release `SHA256SUMS`).
+/// Installed by setup as `tools\node\LICENSE` next to `node.exe`.
 pub const NODE_LICENSE_ASSET: RuntimeAsset = RuntimeAsset {
     name: "Node.js LICENSE (code-sbx build)",
     version: "v24.22.3-codesbx2",
@@ -120,8 +120,8 @@ pub const NODE_LICENSE_ASSET: RuntimeAsset = RuntimeAsset {
     license: "MIT (Node.js)",
 };
 
-/// VSCodium reh-web server archive (S10 recorded hash = published `.sha256`). The desktop VSCodium
-/// zip is no longer used (removed in M009 Step 5).
+/// VSCodium reh-web server archive (recorded hash = published `.sha256`). The desktop VSCodium
+/// zip is no longer used.
 pub const REH_ASSET: RuntimeAsset = RuntimeAsset {
     name: "VSCodium reh-web server",
     version: "1.143.17232",
@@ -131,7 +131,7 @@ pub const REH_ASSET: RuntimeAsset = RuntimeAsset {
     license: "MIT",
 };
 
-/// Microsoft.Web.WebView2 NuGet package (H15, S15n). Only the x64 loader and its licence are used.
+/// Microsoft.Web.WebView2 NuGet package. Only the x64 loader and its licence are used.
 pub const WEBVIEW2_ASSET: RuntimeAsset = RuntimeAsset {
     name: "Microsoft WebView2 loader (NuGet Microsoft.Web.WebView2)",
     version: "1.0.4314.35",
@@ -141,7 +141,7 @@ pub const WEBVIEW2_ASSET: RuntimeAsset = RuntimeAsset {
     license: "Microsoft BSD-style",
 };
 
-/// SHA-256 of `build\native\x64\WebView2Loader.dll` inside the 1.0.4314.35 package (S15n).
+/// SHA-256 of `build\native\x64\WebView2Loader.dll` inside the 1.0.4314.35 package.
 pub const WEBVIEW2_LOADER_SHA256: &str =
     "d3fce90bdeecb08596e377dea6a316354dd8949e32ff09b89d51be00c14e21b6";
 
@@ -310,7 +310,7 @@ fn open_share_read_only(archive: &Path) -> Result<File, String> {
         .map_err(|e| format!("open(`{}`) without write/delete sharing failed: {e}", archive.display()))
 }
 
-/// M6: hash `archive` through a handle that denies write and delete sharing and extract it while
+/// Hash `archive` through a handle that denies write and delete sharing and extract it while
 /// that handle is still open, so the archive cannot be swapped between the check and the extraction.
 pub fn extract_verified(archive: &Path, expected_hex: &str, dest_dir: &Path) -> Result<(), String> {
     let mut lock = open_share_read_only(archive)?;
@@ -458,7 +458,7 @@ fn download_once(
     let res = (|| -> Result<(), String> {
         let (host, port, path) = parse_https_url(url)?;
         let agent_w = to_wide(agent);
-        // H5: follow the Windows proxy setting (WPAD/PAC/manual, Windows 8.1+); older systems refuse the
+        // Follow the Windows proxy setting (WPAD/PAC/manual, Windows 8.1+); older systems refuse the
         // access type with ERROR_INVALID_PARAMETER and get the netsh/WinHTTP default as before
         let open = |access| unsafe { WinHttpOpen(agent_w.as_ptr(), access, null(), null(), 0) };
         let mut raw = open(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY);

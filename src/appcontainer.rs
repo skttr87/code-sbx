@@ -208,7 +208,7 @@ thread_local! {
 }
 
 /// Process and thread descriptor of a shielded spawn: only the host user and SYSTEM, no ACE for the AppContainer
-/// (S39: sandbox processes then cannot open, terminate or inject into it; the host keeps the creation handle).
+/// (sandbox processes then cannot open, terminate or inject into it; the host keeps the creation handle).
 pub(crate) fn shield_sddl(user_sid: &str) -> String {
     format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)")
 }
@@ -292,7 +292,7 @@ const ALL_APPLICATION_PACKAGES_POLICY_ATTRIBUTE: usize = 0x0002_000F;
 /// (Less Privileged AppContainer, LPAC).
 const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
 
-/// Named capabilities of the sandbox token besides `internetClient` (S37 variant A, measured). The set that
+/// Named capabilities of the sandbox token besides `internetClient` (measured). The set that
 /// keeps PowerShell 5.1, node, git, python and the IDE working under LPAC. `lpacClipboard` is NOT in it: with
 /// it (or without LPAC) a ConPTY focus-in report opens the host clipboard to every process on that console.
 pub const LPAC_CAPABILITY_NAMES: [&str; 13] = [
@@ -332,17 +332,17 @@ pub fn disable_lpac_for_tests(off: bool) {
     LPAC_DISABLED_FOR_TESTS.store(off, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Host tests only (S38): spawn without the `internetClient` capability.
+/// Host tests only: spawn without the `internetClient` capability.
 #[cfg(test)]
 static NO_INTERNET_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Host tests only (S38): `true` drops `internetClient` from every spawn.
+/// Host tests only: `true` drops `internetClient` from every spawn.
 #[cfg(test)]
 pub fn no_internet_for_tests(off: bool) {
     NO_INTERNET_FOR_TESTS.store(off, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Host tests only (S39): extra capabilities appended to every spawn. `wk:InternetClientServer`,
+/// Host tests only: extra capabilities appended to every spawn. `wk:InternetClientServer`,
 /// `wk:PrivateNetworkClientServer` (well-known SIDs), `sid:S-1-15-3-...` or a plain capability name.
 #[cfg(test)]
 static EXTRA_CAPS_FOR_TESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -352,7 +352,7 @@ pub fn extra_caps_for_tests(v: &[&str]) {
     *EXTRA_CAPS_FOR_TESTS.lock().unwrap() = v.iter().map(|s| (*s).to_string()).collect();
 }
 
-/// Host tests only (S39): SDDL applied as the process AND thread security descriptor of every spawn.
+/// Host tests only: SDDL applied as the process AND thread security descriptor of every spawn.
 #[cfg(test)]
 static PROCESS_SDDL_FOR_TESTS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -416,7 +416,7 @@ fn derive_capability_sid(name: &str) -> Result<OwnedSid, String> {
 /// The capability SIDs of the sandbox token (`internetClient` first), owned so they outlive the spawn call.
 fn sandbox_capability_sids() -> Result<Vec<OwnedSid>, String> {
     let mut v = Vec::with_capacity(SANDBOX_CAPABILITY_COUNT);
-    // M012 Step 1A: the network mode of the session picks the network capability (see `netmode`): Product =
+    // The network mode of the session picks the network capability (see `netmode`): Product =
     // internetClient; Proxy = privateNetworkClientServer only (loopback works, no direct way out on Public)
     let proxy_mode = crate::netmode::current() == crate::netmode::NetMode::Proxy;
     #[cfg(test)]
@@ -585,7 +585,7 @@ pub fn spawn_restricted_in_appcontainer(
 
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // process AND thread security descriptor: the shield of the proxy spawn (see `shield_spawns_from_sandbox`), or
-    // in test builds the S39 test override
+    // in test builds the test override
     let shield_sddl: Option<String> = SHIELD_USER_SID.with(|s| s.borrow().as_ref().map(|u| shield_sddl(u)));
     #[cfg(test)]
     let shield_sddl = shield_sddl.or_else(|| PROCESS_SDDL_FOR_TESTS.lock().unwrap().clone());
@@ -732,7 +732,7 @@ mod restricted_spawn_tests {
         assert_eq!(verdict, Some(Ok(true)));
     }
 
-    /// S38 measurement, no network assertions: runs `spikes\s38\prober` (std only) under the product token (LPAC +
+    /// Measurement, no network assertions: runs the `s38` prober (std only) under the product token (LPAC +
     /// 14 capabilities), a non-LPAC AppContainer with internetClient, and LPAC without internetClient. Needs
     /// S38_GW and S38_UNASSIGNED. No session, no desktop, no job (the prober is a console exe that writes a file).
     /// The AC SID gets modify rights on one folder under `.tmp` only (removed again).
@@ -800,9 +800,9 @@ mod restricted_spawn_tests {
         let _ = std::fs::remove_dir_all(&run);
     }
 
-    /// S39 measurement, no assertions: same-sandbox loopback WITHOUT internetClient (matrix per capability variant),
+    /// Measurement, no assertions: same-sandbox loopback WITHOUT internetClient (matrix per capability variant),
     /// then the OpenProcess/OpenThread matrix against a non-LPAC AppContainer process (default and hardened
-    /// process/thread security descriptors). Needs S39_GW (LAN gateway). Uses `spikes\s39\prober` (std only).
+    /// process/thread security descriptors). Needs S39_GW (LAN gateway). Uses the `s39` prober (std only).
     #[test]
     #[ignore = "host: S39 loopback and OpenProcess measurement"]
     fn host_s39_loopback_matrix() {

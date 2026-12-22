@@ -1,4 +1,4 @@
-//! Agent environment facts (M010 Step 7b): a short list of sandbox facts that AI agents load
+//! Agent environment facts: a short list of sandbox facts that AI agents load
 //! automatically, so they stop finding the limits by trial and error. Not a security control.
 //!
 //! * Single source: `assets\agent-env.md` (per-agent lines, `{DRIVE}` rendered at every launch).

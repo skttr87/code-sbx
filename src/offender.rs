@@ -1,9 +1,9 @@
-//! M010 Step 5 (rules row H26, approved 2026-12-08): end repeat offenders.
+//! End repeat offenders.
 //!
 //! The first system box attributed to a sandbox process only gets the warning (Steps 2 and 3). If a SECOND
 //! box attributed to the SAME process (same PID and same creation time) appears within 60 s, the host
 //! posts WM_CLOSE to THAT box. When the watcher then reports the close as confirmed (the culprit thread's wait
-//! ended within 50 ms of the close, knowledge section 1), the process is ended by an exact handle: opened by
+//! ended within 50 ms of the close), the process is ended by an exact handle: opened by
 //! PID, in our job (`IsProcessInJob`), creation time equal, then `TerminateProcess`. Not confirmed = the process
 //! is left alone and the warnings go on.
 //!

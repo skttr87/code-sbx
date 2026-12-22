@@ -2,11 +2,11 @@ use std::path::Path;
 
 use crate::jsonc::{format_json_string, remove_top_level_string_if, upsert_top_level};
 
-/// The key Step 2 used to seed with the drive root. It is no longer set: a terminal then starts in the
+/// The key an earlier version used to seed with the drive root. It is no longer set: a terminal then starts in the
 /// folder the IDE has open (VS Code's default), not at `X:\`.
 const LEGACY_TERMINAL_CWD_KEY: &str = "terminal.integrated.cwd";
 
-/// Whether `v` is exactly what Step 2 seeded for THIS session: the root of the current drive (`drive_root`,
+/// Whether `v` is exactly what the old seeding wrote for THIS session: the root of the current drive (`drive_root`,
 /// e.g. `X:\`, any letter case). A value the user set (`C:\dev`, `X:\prj`, `${workspaceFolder}`, another
 /// drive root such as `D:\`, ...) is different and stays.
 fn is_seeded_drive_root(v: &str, drive_root: &str) -> bool {
@@ -14,7 +14,7 @@ fn is_seeded_drive_root(v: &str, drive_root: &str) -> bool {
     b.len() == 3 && b[0].is_ascii_alphabetic() && &b[1..] == b":\\" && v.eq_ignore_ascii_case(drive_root)
 }
 
-/// Our managed keys in the IDE server's User and Machine settings (M009 Step 2). Every other key
+/// Our managed keys in the IDE server's User and Machine settings. Every other key
 /// and every comment of an existing file is kept. `terminal.integrated.env.windows` is not set:
 /// the server (and with it the pty host) already runs with the sandbox environment.
 /// A `terminal.integrated.cwd` that still holds the root of the current drive (what we seeded) is removed (a value the
@@ -43,7 +43,7 @@ pub fn merge_ide_settings(existing: &str, drive_root: &str) -> Result<String, St
             ("files.dialog.defaultPath", &root),
         ],
     )?;
-    // M012 Step 1C: a PowerShell terminal profile that applies the session proxy. Seeded only while the user
+    // A PowerShell terminal profile that applies the session proxy. Seeded only while the user
     // has neither a profile list nor a default profile of their own (their choice stays).
     let has = |k| crate::jsonc::extract_field_slice(&merged, k).is_some();
     if has(PROFILES_KEY) || has(DEFAULT_PROFILE_KEY) {
@@ -125,7 +125,7 @@ pub const WEB_DEFAULTS: &[(&str, &str)] = &[
         "search.exclude",
         "{\"**/.venv\":true,\"**/__pycache__\":true,\"**/*.pyc\":true,\"**/target\":true,\"**/dist\":true}",
     ),
-    // M022 1b: npm cache and global prefix live in `<workspace>\.npm`; hidden from the explorer and the file watcher
+    // Npm cache and global prefix live in `<workspace>\.npm`; hidden from the explorer and the file watcher
     // (object defaults are merged with the built-in ones, like `search.exclude` above)
     ("files.exclude", "{\"**/.npm\":true}"),
     ("files.watcherExclude", "{\"**/.npm\":true}"),
@@ -252,7 +252,7 @@ pub fn seed_ide_settings(base: &Path, user_data_dir: &Path, drive_root: &str) ->
     Ok(())
 }
 
-/// What earlier versions wrote to `workspace\.ignore` (the only content ever written, M004 on).
+/// What earlier versions wrote to `workspace\.ignore` (the only content ever written).
 const OLD_WORKSPACE_IGNORE: &str = ".venv/\n__pycache__/\nnode_modules/\n*.pyc\ntarget/\ndist/\n";
 
 /// The search excludes are IDE defaults now ([`WEB_DEFAULTS`]). A `workspace\.ignore` that is exactly what
@@ -456,7 +456,7 @@ mod tests {
         // not seeded: a new file gets no such key
         let fresh = merge_ide_settings("", "X:\\").unwrap();
         assert!(!fresh.contains("terminal.integrated.cwd"), "{fresh}");
-        // what Step 2 wrote for the current drive (X:, any letter case) goes, the rest stays byte for byte
+        // what the old seeding wrote for the current drive (X:, any letter case) goes, the rest stays byte for byte
         for old in ["X:\\\\", "x:\\\\"] {
             let existing = format!("{{\n  // mine\n  \"editor.tabSize\": 4,\n  \"terminal.integrated.cwd\": \"{old}\",\n  \"update.mode\": \"none\"\n}}\n");
             let m = merge_ide_settings(&existing, "X:\\").unwrap();

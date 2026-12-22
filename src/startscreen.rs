@@ -1,4 +1,4 @@
-//! M015 Step 1: the start screen.
+//! The start screen.
 //!
 //! A borderless layered window (per-pixel alpha, `UpdateLayeredWindow`, premultiplied BGRA) that appears as
 //! the first thing in the process that owns an open / diagnose / double-click launch and closes when the IDE
@@ -189,13 +189,13 @@ impl StatusModel {
         self.lines.push((text.trim().to_string(), LineState::Running));
     }
 
-    /// M016: a step starts while others keep running (the launch checks and the IDE server start side by
+    /// A step starts while others keep running (the launch checks and the IDE server start side by
     /// side); nothing is finished.
     pub fn begin(&mut self, text: &str) {
         self.lines.push((text.trim().to_string(), LineState::Running));
     }
 
-    /// M016: the running step `text` is done (the others keep their state). Unknown text: nothing.
+    /// The running step `text` is done (the others keep their state). Unknown text: nothing.
     pub fn end(&mut self, text: &str) {
         self.end_as(text, LineState::Done);
     }
@@ -707,12 +707,12 @@ pub fn wait(text: &str) {
     update(|m| m.wait(text));
 }
 
-/// M016: a step starts and the running ones keep running (checks and IDE server side by side).
+/// A step starts and the running ones keep running (checks and IDE server side by side).
 pub fn begin(text: &str) {
     update(|m| m.begin(text));
 }
 
-/// M016: the step `text` (started with [`begin`]) is done.
+/// The step `text` (started with [`begin`]) is done.
 pub fn end(text: &str) {
     update(|m| m.end(text));
 }

@@ -1,4 +1,4 @@
-//! Workspace drive letter (H16) and Explorer label (H20).
+//! Workspace drive letter and Explorer label.
 //!
 //! Maps a drive letter to the workspace with `DefineDosDeviceW`, labels it in Explorer via
 //! `HKCU\...\Explorer\DriveIcons\<L>`, and removes both again (RAII guard + launch recovery).
@@ -272,7 +272,7 @@ fn our_icon_value() -> String {
     format!("{},0", strip_verbatim_prefix(&exe).to_string_lossy())
 }
 
-/// Create the H20 label values for `letter`. A value that already exists with different
+/// Create the drive label values for `letter`. A value that already exists with different
 /// content is left untouched (and reported as skipped).
 fn label_add(letter: char) -> Result<Vec<&'static str>, String> {
     let base = label_key(letter);
@@ -292,7 +292,7 @@ fn label_add(letter: char) -> Result<Vec<&'static str>, String> {
     Ok(added)
 }
 
-/// Remove the H20 values for `letter` only if they are exactly ours; delete the `<L>` key only
+/// Remove the drive-label values for `letter` only if they are exactly ours; delete the `<L>` key only
 /// if it is then empty. Returns true if anything was removed.
 fn label_remove(letter: char) -> bool {
     label_remove_values(letter, LABEL_TEXT, &our_icon_value())
@@ -570,7 +570,7 @@ fn default_target(workspace: &Path) -> Option<String> {
 }
 
 /// Launch-time recovery (call only when no session lives): remove mappings whose target is
-/// exactly `workspace` or exactly the target a state file recorded for that letter, and H20
+/// exactly `workspace` or exactly the target a state file recorded for that letter, and drive-label
 /// entries whose values are exactly ours (the state file's values, or the current ones). State
 /// files are deleted after the verified removal. Nothing else is touched.
 pub fn recover_stale(workspace: &Path, data_dir: &Path) -> RecoveryReport {
@@ -615,7 +615,7 @@ pub fn recover_stale(workspace: &Path, data_dir: &Path) -> RecoveryReport {
     rep
 }
 
-/// Whether the H20 values of `letter` are exactly ours (what `label_remove` would delete).
+/// Whether the drive-label values of `letter` are exactly ours (what `label_remove` would delete).
 fn label_is_ours(letter: char) -> bool {
     label_is_ours_values(letter, LABEL_TEXT, &our_icon_value())
 }
@@ -629,7 +629,7 @@ fn label_is_ours_values(letter: char, label: &str, icon: &str) -> bool {
 }
 
 /// Read-only twin of [`recover_stale`] (for `cleanup-host --dry-run`): the letters that are mapped
-/// to one of our targets, and the letters whose H20 label values are exactly ours.
+/// to one of our targets, and the letters whose drive label values are exactly ours.
 pub fn find_stale(workspace: &Path, data_dir: &Path) -> (Vec<char>, Vec<char>) {
     let states = read_states(data_dir);
     let maps = ours_mapped(default_target(workspace).as_deref(), &states)
@@ -692,7 +692,7 @@ mod tests {
         assert!(!target_matches("", exp));
     }
 
-    // ---- host tests (H16/H20)
+    // ---- host tests
 
     /// The test folder; removed again on drop, also when the test panics.
     struct TestRoot(PathBuf);

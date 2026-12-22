@@ -1,4 +1,4 @@
-//! Title bar colours of the code-sbx window (M009 acceptance fix 2).
+//! Title bar colours of the code-sbx window.
 //!
 //! The IDE page (top-level document of the IDE origin only) observes VS Code's theme and posts ONE fixed
 //! message shape, `{"type":"codesbx-theme","kind":"dark|light|hc-dark|hc-light","bg":"#rrggbb","fg":"#rrggbb"}`.

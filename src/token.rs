@@ -1,4 +1,4 @@
-//! Restricted primary token for sandbox processes (M008 Step 1; S23 design).
+//! Restricted primary token for sandbox processes.
 //!
 //! The host's own token is restricted with `CreateRestrictedToken` so that the logon SID
 //! (`S-1-5-5-0-x`, `SE_GROUP_LOGON_ID`) becomes deny-only. No restricting SIDs are added and no

@@ -1,22 +1,22 @@
-//! The code-sbx window (M009 Step 4a, host side, Medium): our own top-level WebView2 window that shows
+//! The code-sbx window (host side, Medium): our own top-level WebView2 window that shows
 //! the IDE served by the bridge.
 //!
-//! * Loads `tools\webview2\WebView2Loader.dll` (H15; pin checked first). Without an installed WebView2
-//!   runtime `run_window` returns a clear error (the Edge `--app` fallback of H15 is not built yet).
+//! * Loads `tools\webview2\WebView2Loader.dll` (pin checked first). Without an installed WebView2
+//!   runtime `run_window` returns a clear error (the Edge `--app` fallback is not built yet).
 //! * User data folder `data\webview2` (kept between launches, so workspace trust persists). Browser
 //!   arguments: `--proxy-server` to the tunnel and `<-loopback>` removed from the bypass list; NO remote
 //!   debugging argument (asserted).
 //! * Navigation: only `http://127.0.0.1:<IDE port>/` and our webview hosts; everything else is cancelled.
-//!   New windows are never created; an `https://` request goes through the H22 rule (confirmation dialog
+//!   New windows are never created; an `https://` request goes through the external-link rule (confirmation dialog
 //!   showing the host name, one at a time, then ShellExecuteW), everything else is refused. Logs keep
 //!   host names only.
-//! * Webview hosting (S26g): `https://*.vscode-cdn.net/*` is answered locally. The first request of a
+//! * Webview hosting: `https://*.vscode-cdn.net/*` is answered locally. The first request of a
 //!   host is answered from the hash-pinned `pre\` files and the host gets a virtual host mapping to a
 //!   verified copy of them (DENY_CORS access, see `MAP_ACCESS_KIND`), so the service worker script is served by the mapping; any
 //!   other request for those hosts gets 404. The real host is never contacted. Mappings are never
 //!   removed during a session (open item); their number is logged.
 //!
-//! * Clipboard lockdown (Step 4b, `clipboard.rs`): five measures before the first navigation (permission
+//! * Clipboard lockdown (`clipboard.rs`): five measures before the first navigation (permission
 //!   handler deny, profile deny, injected stubs, iframe `allow` removal, terminal Ctrl+V fix), each logged
 //!   as `CLIP-MEASURE <name> APPLIED`. User Ctrl+V (text, images) stays; writing stays.
 //! * Host-mediated right-click paste: the injected script (IDE origin, top frame) posts a data-free
@@ -26,7 +26,7 @@
 //!   CF_UNICODETEXT and delivers it as a synthetic paste event. Nothing is read otherwise.
 //!
 //! Vtable slot numbers and IIDs were checked against `build\native\include\WebView2.h` of the NuGet
-//! package 1.0.4314.35 (as in the spikes).
+//! package 1.0.4314.35.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -78,7 +78,7 @@ const WM_APP_LINK: u32 = WM_APP + 1;
 const WM_APP_PASTE: u32 = WM_APP + 2;
 #[cfg(test)]
 const WM_APP_TEST_SCRIPT: u32 = WM_APP + 3;
-/// posted when a warning banner script is waiting (M010 Step 3)
+/// posted when a warning banner script is waiting
 const WM_APP_BANNER: u32 = WM_APP + 4;
 /// timer that samples the right mouse button (F3)
 const TIMER_INPUT: usize = 1;
@@ -158,7 +158,7 @@ pub struct WindowControl {
     /// (the self-test page probes and the host tests); capped at `MAX_RECORDED_MESSAGES`
     pub messages: Mutex<Vec<String>>,
     pub record_messages: AtomicBool,
-    /// H22: one pending confirmation for page links and sandbox requests, plus a cooldown
+    /// One pending confirmation for page links and sandbox requests, plus a cooldown
     pub gate: LinkGate,
     /// downloads cancelled by the DownloadStarting handler (F2)
     pub downloads_blocked: AtomicUsize,
@@ -173,10 +173,10 @@ pub struct WindowControl {
     pub theme_history: Mutex<Vec<Look>>,
     /// what the IDE page has open (from its URL), last seen
     pub open_target: Mutex<Option<Target>>,
-    /// M016: run once when the window is shown / when the IDE page has loaded (the launch timing lines)
+    /// Run once when the window is shown / when the IDE page has loaded (the launch timing lines)
     shown_hook: Mutex<Option<WindowHookFn>>,
     ready_hook: Mutex<Option<WindowHookFn>>,
-    /// M010 Step 3: the newest banner script for the IDE document that has not been delivered yet (host-made,
+    /// The newest banner script for the IDE document that has not been delivered yet (host-made,
     /// never page input)
     banner: Mutex<Option<String>>,
     /// tests only: the host-verified paste intent (F3) cannot be produced headless; `false` simulates "no
@@ -239,12 +239,12 @@ impl WindowControl {
         })
     }
 
-    /// M016: `f` runs once, on the window thread, when the window is shown.
+    /// `f` runs once, on the window thread, when the window is shown.
     pub fn set_shown_hook(&self, f: WindowHookFn) {
         *self.shown_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
-    /// M016: `f` runs once, on the window thread, when the IDE page has loaded.
+    /// `f` runs once, on the window thread, when the IDE page has loaded.
     pub fn set_ready_hook(&self, f: WindowHookFn) {
         *self.ready_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
@@ -263,7 +263,7 @@ impl WindowControl {
         }
     }
 
-    /// H22: queue a validated link for the confirmation dialog (any thread). Err = why it was dropped
+    /// Queue a validated link for the confirmation dialog (any thread). Err = why it was dropped
     /// (window not open yet, a dialog is open, cooldown).
     pub fn submit_link(&self, link: ExternalLink, source: LinkSource) -> Result<(), String> {
         let h = self.hwnd.load(Ordering::SeqCst);
@@ -278,7 +278,7 @@ impl WindowControl {
         Ok(())
     }
 
-    /// M010 Step 3: queue the banner script for the top-level IDE document (any thread). Only the newest one
+    /// Queue the banner script for the top-level IDE document (any thread). Only the newest one
     /// is kept; it runs on the window thread as soon as the IDE document is loaded.
     pub fn post_banner(&self, js: String) {
         *self.banner.lock().unwrap_or_else(|e| e.into_inner()) = Some(js);
@@ -377,7 +377,7 @@ pub struct WindowOptions {
     pub icon: Option<PathBuf>,
     pub log: Arc<NetLog>,
     pub control: Arc<WindowControl>,
-    /// tests only (the field does not exist in the product build): answer the H22 dialog without showing
+    /// tests only (the field does not exist in the product build): answer the link confirmation dialog without showing
     /// it (None = ask the user)
     #[cfg(test)]
     pub auto_answer: Option<bool>,
@@ -884,7 +884,7 @@ fn wlog(line: &str) {
     log.log(&format!("window: {line}"));
 }
 
-/// Tests answer the H22 dialog without showing it; the product always asks (no such switch exists there).
+/// Tests answer the link confirmation dialog without showing it; the product always asks (no such switch exists there).
 fn auto_answer() -> Option<bool> {
     #[cfg(test)]
     {
@@ -1903,7 +1903,7 @@ unsafe fn on_navigation_completed(_sender: usize, args: Ptr) {
                 c.ctl.clone()
             });
             if ok != 0 {
-                ctl.fire_ready(); // M016: the page line (first load only)
+                ctl.fire_ready(); // the page line (first load only)
             }
             if ok != 0 {
                 // a banner that arrived before the page was ready goes out now
@@ -1958,7 +1958,7 @@ unsafe fn on_process_failed(_sender: usize, args: Ptr) {
     }
 }
 
-/// A new window is never created. An https:// request goes through the H22 rule; the dialog is shown
+/// A new window is never created. An https:// request goes through the external-link rule; the dialog is shown
 /// from the window procedure (not inside this event), one at a time, bursts dropped.
 unsafe fn on_new_window(_sender: usize, args: Ptr) {
     unsafe {
@@ -1978,7 +1978,7 @@ unsafe fn on_new_window(_sender: usize, args: Ptr) {
     }
 }
 
-/// H22: confirmation dialog with the host name, then ShellExecuteW with the validated URL (no shell).
+/// Confirmation dialog with the host name, then ShellExecuteW with the validated URL (no shell).
 unsafe fn ask_and_open(hwnd: HWND) {
     let ctl = ctx(|c| c.ctl.clone());
     let auto = auto_answer();
@@ -2465,8 +2465,8 @@ unsafe fn run_ui(opts: &WindowOptions, args: &[String], loader: &Path, udf: &Pat
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
-        opts.control.fire_shown(); // M016: the timing line
-        crate::startscreen::close(); // M015: the IDE window is shown
+        opts.control.fire_shown(); // the timing line
+        crate::startscreen::close(); // the IDE window is shown
         SetTimer(hwnd, TIMER_TITLE, TITLE_SWITCH_MS, None);
         SetTimer(hwnd, TIMER_INPUT, SAMPLE_IDLE_MS, None);
 
@@ -2877,7 +2877,7 @@ mod host_tests {
         });
     }
 
-    // ---- M010 Step 3: badge and banner (real session, real window)
+    // ---- badge and banner (real session, real window)
 
     struct EnumOut(Vec<isize>);
 
@@ -3395,7 +3395,7 @@ mod host_tests {
         0
     }
 
-    /// Security regression (host clipboard leak via OLE + ConPTY focus-in, knowledge section 1): the whole
+    /// Security regression (host clipboard leak via OLE + ConPTY focus-in): the whole
     /// sandbox runs as LPAC, so no route reaches the host clipboard. Real window, real keyboard input.
     ///  (a) every read route (user32, OLE, Forms, Get-Clipboard, WinRT) is denied from an own node-pty console on
     ///      OpenConsole after an ESC [ I focus-in report (code-sbx foreground, another window foreground, empty

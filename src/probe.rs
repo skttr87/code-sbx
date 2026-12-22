@@ -4,7 +4,7 @@
 //! prints one machine-readable line (see `launch_check`). Clipboard content is never read, only
 //! whether any data is offered; nothing is ever written to any clipboard.
 //!
-//! `probe.clipboard_ole_focus` (host clipboard leak, knowledge section 1): once a ConPTY console of
+//! `probe.clipboard_ole_focus` (host clipboard leak): once a ConPTY console of
 //! OpenConsole (`conpty.dll`) has received a focus-in report (ESC [ I), every process attached to it
 //! could read the HOST clipboard through OLE unless the token is LPAC. The probe builds exactly that
 //! situation inside the sandbox: an own pseudo console, ESC [ I on its input, a child (`__probe-ole`)
@@ -67,7 +67,7 @@ const E_ACCESSDENIED: u32 = 0x8007_0005;
 const OLE_CHECK_SECS: u64 = 15;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_TIMEOUT: u32 = 1460;
-/// M016 timing of the OLE check parts in ms (da1 wait, verdict loop, console close); printed on the timing line only.
+/// Timing of the OLE check parts in ms (da1 wait, verdict loop, console close); printed on the timing line only.
 static OLE_PARTS_MS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 fn ole_part(i: usize, t: Instant) {
@@ -473,7 +473,7 @@ pub fn run(args: &[String]) -> i32 {
     println!("{}", format_probe_line(&items, &gather_info(formats)));
     // information only (own line, never judged): can the sandbox open the NUL device?
     println!("{}", crate::nul_fallback::probe_line(crate::nul_fallback::nul_accessible()));
-    // M016: the probe's own timing, on a line of its own (milliseconds; the host's result parser ignores it)
+    // The probe's own timing, on a line of its own (milliseconds; the host's result parser ignores it)
     let part = |i: usize| OLE_PARTS_MS[i].load(std::sync::atomic::Ordering::SeqCst);
     println!(
         "{} ole={ole_ms} rest={} ole_da1={} ole_verdict={} ole_close={}",

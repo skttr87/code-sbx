@@ -1,4 +1,4 @@
-//! H22 link opener (M009 Step 7).
+//! Link opener.
 //!
 //! Sandbox side: `tools\link\code-sbx-open.exe` (the `BROWSER` helper) and `tools\link\rundll32.exe` (a
 //! bare-name PATH shim) are copies of this exe that dispatch on their own file name (`dispatch_by_exe_name`).
@@ -9,7 +9,7 @@
 //! cannot create pipe instances (the name is passed in `CODESBX_LINK_PIPE`). For every connection the client process
 //! (GetNamedPipeClientProcessId) must be inside the session job, the message is a fixed frame
 //! (`CSBXLK01` + u16 LE length + URL, at most 4 KiB, read timeout 3 s), the URL is validated by
-//! `window_rules::validate_external_url` (H22) and only then handed to the window, which shows the
+//! `window_rules::validate_external_url` and only then handed to the window, which shows the
 //! confirmation dialog. A one-byte answer (`Q` queued, `D` dropped) goes back so the client knows its
 //! frame was read; it is NOT the user's answer. The job-PID check, not the DACL, keeps other processes of
 //! the same user out.
@@ -369,7 +369,7 @@ pub fn dispatch_by_exe_name() -> Option<i32> {
     let exe = std::env::current_exe().ok()?;
     let stem = exe.file_stem()?.to_str()?.to_ascii_lowercase();
     if stem == "cmd" {
-        // M010 Step 8 `cmd` shim: works on the raw UTF-16 command line (no argv parsing, which could panic)
+        // `cmd` shim: works on the raw UTF-16 command line (no argv parsing, which could panic)
         return Some(crate::cmdshim::run_cmd_shim());
     }
     if stem == "git" {
@@ -377,7 +377,7 @@ pub fn dispatch_by_exe_name() -> Option<i32> {
         return Some(crate::gitshim::run_git_shim());
     }
     if let Some(tool) = crate::npmshim::Tool::from_stem(&stem) {
-        // M022 1b `npm`/`npx` launchers (tools\npm-bin): raw command line, no argv parsing
+        // `npm`/`npx` launchers (tools\npm-bin): raw command line, no argv parsing
         return Some(crate::npmshim::run_npm_launcher(tool));
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -444,7 +444,7 @@ pub struct LinkServer {
 }
 
 /// DACL of the link pipe: the sandbox AppContainer SID (narrow mask) AND the host user (wide mask).
-/// Measured (M009 Step 7): an AppContainer client is refused with error 5 when only its package SID is
+/// Measured: an AppContainer client is refused with error 5 when only its package SID is
 /// allowed; the access check also needs an allow for the user, and the access it gets is the intersection
 /// of the two ACEs. No other SID, no Everyone, no label. Because the user ACE lets same-user host processes
 /// open the pipe, every connection is also checked against the session job.

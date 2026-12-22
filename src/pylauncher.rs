@@ -1,4 +1,4 @@
-//! `py` launcher stand-in (M010 Step 7a): `tools\link\py.exe` is a copy of code-sbx.exe that dispatches on its
+//! `py` launcher stand-in: `tools\link\py.exe` is a copy of code-sbx.exe that dispatches on its
 //! own file name (like the other link tools; sandbox read/execute only, never writable). It forwards to the
 //! sandbox's bundled Python (`tools\python\python.exe`) with the raw command-line tail, so quoting survives;
 //! stdin/stdout/stderr are inherited and the exit code is passed through. Version selectors other than the

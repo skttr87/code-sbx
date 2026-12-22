@@ -39,7 +39,7 @@ pub fn logout_sandbox_data(dist_root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(removed)
 }
 
-/// Antigravity sign-in files below `.gemini` (knowledge section 3): the hub's `jetski-standalone-oauth-token`
+/// Antigravity sign-in files below `.gemini`: the hub's `jetski-standalone-oauth-token`
 /// and the CLI login's `<store>\antigravity-oauth-token` of every store folder (`antigravity`,
 /// `antigravity-cli`, ...). Only the files are deleted, link-safe; their contents are never read.
 fn remove_antigravity_tokens(base: &Path, gemini: &Path, removed: &mut Vec<PathBuf>) -> Result<(), String> {

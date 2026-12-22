@@ -1,6 +1,6 @@
-//! M003 seam that outlived the desktop path: `heal_project_inheritance` clears a protected DACL on a
+//! Seam that outlived the desktop path: `heal_project_inheritance` clears a protected DACL on a
 //! project folder fast and idempotently, and the reparse check accepts it. (The legacy shim, ConPTY
-//! session and control-pipe parts were removed with the desktop VSCodium launcher in M009 Step 5.)
+//! session and control-pipe parts were removed with the desktop VSCodium launcher.)
 
 use std::fs;
 use std::path::PathBuf;

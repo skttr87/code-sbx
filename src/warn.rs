@@ -1,4 +1,4 @@
-//! M010 Step 3: the warnings the user sees for a system box attributed to the sandbox (rules row H26).
+//! The warnings the user sees for a system box attributed to the sandbox.
 //!
 //! * Badge: a small topmost, non-activating window of ours placed NEXT to the attributed box (never over it).
 //!   It lives on its own UI thread with its own message loop (started on the first badge, event driven, no
@@ -8,7 +8,7 @@
 //!   Only the time and the (sanitised) program name go into the banner, never the box text.
 //!
 //! Both are driven by the watcher's [`WatchEvent`] sink: badge and banner only for `Attributed`, the badge is
-//! removed on `Closed` and at [`Warnings::stop`]. Nothing here closes or touches a box (Step 5 is
+//! removed on `Closed` and at [`Warnings::stop`]. Nothing here closes or touches a box (the closing is
 //! `offender.rs`).
 
 use std::cell::RefCell;
@@ -158,7 +158,7 @@ pub fn banner_text(time: &str, image: &str, count: usize, mixed: bool) -> String
     }
 }
 
-/// The banner text after a repeat offender was ended (M010 Step 5).
+/// The banner text after a repeat offender was ended.
 pub fn ended_text(image: &str) -> String {
     format!("code-sbx ended {image} because it kept opening system message boxes.")
 }

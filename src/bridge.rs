@@ -1,4 +1,4 @@
-//! Host bridge (M009 Step 3): a loopback listener on the IDE port that forwards HTTP and WebSocket
+//! Host bridge: a loopback listener on the IDE port that forwards HTTP and WebSocket
 //! traffic to the IDE server's host pipe path and enforces the connection token on EVERY request,
 //! including WebSocket upgrades (the server itself checks it only on the first protocol message).
 //!
