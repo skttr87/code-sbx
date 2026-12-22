@@ -1645,3 +1645,192 @@ mod tests {
         assert!(a.contains(&"sonnet".to_string()) && !a.iter().any(|s| s.contains("bypass")));
     }
 }
+
+/// Start-up delay trace (v0.1.7 step 3), no API: per-process start and Claude Code's own start-up, host vs inside.
+/// `cargo test --lib host_startup_trace -- --ignored --nocapture`; `CODE_SBX_STARTUP_N` runs (default 5);
+/// `CODE_SBX_STARTUP_ENV=K=V,K=V` extra variables for the inside claude runs only (bisect).
+#[test]
+#[ignore = "host: needs the sandbox session and the bench CLI install; sends no prompt"]
+fn host_startup_trace() {
+    use crate::desktop::{Station, compare_snapshots, host_test_lock};
+    use crate::env_host_tests::{debug_exe, project_tmp};
+    use crate::session::{Session, SessionOptions, teardown_problems};
+    use std::io::{BufRead, Write};
+
+    fn med(v: &mut Vec<u128>) -> u128 {
+        v.sort_unstable();
+        v[v.len() / 2]
+    }
+    let n: usize = std::env::var("CODE_SBX_STARTUP_N").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
+    let extra_env: Vec<(String, String)> = std::env::var("CODE_SBX_STARTUP_ENV")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect();
+    let _h = host_test_lock();
+    let _p = crate::profile_test_lock();
+    let dist = project_tmp("m009-accept");
+    let bench = project_tmp("bench");
+    let cli_rel = r".bench\cli\node_modules\@anthropic-ai\claude-code-win32-x64\claude.exe";
+    let cli_host = bench.join("cli-host").join("claude.exe");
+    assert!(cli_host.is_file(), "run host_bench_claude_tokens once first (copies the CLI)");
+    let prefix = [r"tools\python", r"tools\node", r"tools\git\cmd"].map(|p| dist.join(p).display().to_string()).join(";");
+    let host_path = format!("{prefix};{}", std::env::var("PATH").unwrap_or_default());
+    let host_cwd = bench.join("runs");
+    std::fs::create_dir_all(&host_cwd).unwrap();
+    let cmd_exe = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+
+    let st = Station::open_session().unwrap();
+    let before = st.snapshot().unwrap();
+    let mut opts = SessionOptions::new(&dist);
+    opts.accept_host_changes = true;
+    opts.probe_exe = Some(debug_exe());
+    let mut s = Session::start(&opts).expect("session");
+    let x = s.drive_root.clone();
+    let plog = bench.join("startup-proc.log");
+    let _ = std::fs::remove_file(&plog);
+    s.job.start_process_log(crate::netutil::NetLog::new(Some(&plog)));
+    std::fs::create_dir_all(dist.join("workspace").join("bench-runs").join("startup")).unwrap();
+    let cwd = PathBuf::from(format!(r"{x}bench-runs\startup"));
+    let claude_in = PathBuf::from(format!("{x}{cli_rel}"));
+
+    let cmds: [(&str, &str); 6] = [
+        ("where git", "cmd.exe /c where git"),
+        ("cmd /c exit", "cmd.exe /c exit"),
+        ("git --version", "cmd.exe /c git --version"),
+        ("python -c 0", "cmd.exe /c python -c 0"),
+        ("node -e 0", "cmd.exe /c node -e 0"),
+        ("claude --version", ""),
+    ];
+    let xargs = std::env::var("CODE_SBX_STARTUP_ARGS").unwrap_or_default();
+    let skip_cmds = std::env::var("CODE_SBX_STARTUP_INIT_ONLY").is_ok();
+    for (label, line) in cmds.into_iter().take(if skip_cmds { 0 } else { 6 }) {
+        let (mut hv, mut iv) = (Vec::new(), Vec::new());
+        for _ in 0..n {
+            let t = Instant::now();
+            if label == "claude --version" {
+                let _ = Command::new(&cli_host)
+                    .arg("--version")
+                    .current_dir(&host_cwd)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .env("DISABLE_AUTOUPDATER", "1")
+                    .status();
+            } else {
+                let _ = Command::new(&cmd_exe)
+                    .args(line.split(' ').skip(1))
+                    .current_dir(&host_cwd)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .env("PATH", &host_path)
+                    .status();
+            }
+            hv.push(t.elapsed().as_millis());
+            let t = Instant::now();
+            let r = if label == "claude --version" {
+                s.run_command_in(&claude_in, "claude.exe --version", &cwd, 60, &[("DISABLE_AUTOUPDATER", "1")])
+            } else {
+                s.run_command_in(&cmd_exe, line, &cwd, 60, &[])
+            };
+            iv.push(t.elapsed().as_millis());
+            if let Err(e) = r {
+                println!("[startup] inside {label}: {e}");
+            }
+        }
+        println!("[startup] {label}: host {hv:?} med {} ms | inside {iv:?} med {} ms", med(&mut hv.clone()), med(&mut iv.clone()));
+    }
+
+    // Claude Code's own start-up without API: stream-json `initialize` round trip.
+    let (mut hv, mut iv) = (Vec::new(), Vec::new());
+    let mut in_env: Vec<(&str, &str)> = vec![("DISABLE_AUTOUPDATER", "1")];
+    std::fs::create_dir_all(dist.join("workspace").join("bench-cfg-empty")).unwrap();
+    let mut extra_env: Vec<(String, String)> = extra_env.into_iter().map(|(k, v)| (k, v.replace("{X}", &x))).collect();
+    // PATHDROP=a|b: the session PATH without the entries containing a or b (case-insensitive)
+    for (k, v) in extra_env.iter_mut() {
+        if k == "PATHDROP" {
+            let drops: Vec<String> = v.split('|').map(str::to_ascii_lowercase).collect();
+            let sr = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let kept: Vec<String> = crate::env_block::sandbox_path_entries(&dist, &sr, true)
+                .into_iter()
+                .filter(|e| !drops.iter().any(|d| e.to_ascii_lowercase().contains(d.as_str())))
+                .collect();
+            *k = "PATH".into();
+            *v = kept.join(";");
+        }
+    }
+    for (k, v) in &extra_env {
+        in_env.push((k.as_str(), v.as_str()));
+    }
+    for _ in 0..n {
+        for inside in [false, true] {
+            let t = Instant::now();
+            let init = r#"{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}"#;
+            let (mut stdin, out, kill): (Box<dyn Write>, Box<dyn Read + Send>, Box<dyn Fn()>) = if inside {
+                let mut proc = s
+                    .spawn_stdio_env(&claude_in, &format!("claude.exe --output-format stream-json --input-format stream-json --verbose {}", xargs.replace("{DBG}", &format!(r"{x}bench-runs\startup\dbg-in.txt"))), &cwd, &in_env)
+                    .expect("spawn claude");
+                let raw = proc.process.as_raw() as usize;
+                let (i, o) = (proc.stdin.take().unwrap(), proc.stdout.take().unwrap());
+                std::mem::forget(proc);
+                (Box::new(i), Box::new(o), Box::new(move || unsafe {
+                    windows_sys::Win32::System::Threading::TerminateProcess(raw as _, 1);
+                }))
+            } else {
+                let mut c = Command::new(&cli_host)
+                    .args(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose"])
+                    .args(xargs.replace("{DBG}", &host_cwd.join("dbg-host.txt").display().to_string()).split(' ').filter(|a| !a.is_empty()))
+                    .current_dir(&host_cwd)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .env("CLAUDE_CONFIG_DIR", bench.join("cfg-host"))
+                    .env("DISABLE_AUTOUPDATER", "1")
+                    .env("PATH", &host_path)
+                    .spawn()
+                    .expect("spawn host claude");
+                let (i, o) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
+                let job = KillJob::adopt(&c);
+                (Box::new(i), Box::new(o), Box::new(move || {
+                    if let Some(j) = &job {
+                        j.kill();
+                    }
+                }))
+            };
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+            });
+            stdin.write_all(init.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut got = false;
+            while Instant::now() < deadline {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(l) if l.contains("\"request_id\":\"init-1\"") && l.contains("control_response") => {
+                        got = true;
+                        break;
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => break,
+                }
+            }
+            let ms = t.elapsed().as_millis();
+            kill();
+            drop(stdin);
+            println!("[startup] claude init {} answered={got} {ms} ms", if inside { "inside" } else { "host" });
+            if inside { iv.push(ms) } else { hv.push(ms) }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    println!("[startup] claude init: host {hv:?} med {} ms | inside {iv:?} med {} ms (inside env extra {extra_env:?})", med(&mut hv.clone()), med(&mut iv.clone()));
+
+    let outcomes = s.teardown();
+    drop(s);
+    assert!(teardown_problems(&outcomes).is_empty(), "{outcomes:?}");
+    compare_snapshots(&before, &st.snapshot().unwrap()).unwrap();
+}
